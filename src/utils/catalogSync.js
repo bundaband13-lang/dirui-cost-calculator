@@ -1,0 +1,233 @@
+import { collection, doc, getDocs, setDoc } from "firebase/firestore";
+import { db } from "../firebase";
+
+const CACHE_KEY = "dirui_ivd_catalog_cache_v1";
+
+export function loadLocalState(key, fallbackValue) {
+  try {
+    const raw = localStorage.getItem(`dirui_calc_${key}`);
+    return raw !== null ? JSON.parse(raw) : fallbackValue;
+  } catch {
+    return fallbackValue;
+  }
+}
+
+export function saveLocalState(key, value) {
+  try {
+    localStorage.setItem(`dirui_calc_${key}`, JSON.stringify(value));
+  } catch {
+    // Abaikan jika penyimpanan lokal dibatasi
+  }
+}
+
+function readRawCache() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return { instruments: [], reagents: [], typeModels: [], reagentCatalog: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      instruments: Array.isArray(parsed.instruments) ? parsed.instruments : [],
+      reagents: Array.isArray(parsed.reagents) ? parsed.reagents : [],
+      typeModels: Array.isArray(parsed.typeModels) ? parsed.typeModels : [],
+      reagentCatalog: Array.isArray(parsed.reagentCatalog) ? parsed.reagentCatalog : [],
+    };
+  } catch {
+    return { instruments: [], reagents: [], typeModels: [], reagentCatalog: [] };
+  }
+}
+
+function writeRawCache(cacheObj) {
+  try {
+    localStorage.setItem(
+      CACHE_KEY,
+      JSON.stringify({
+        ...cacheObj,
+        syncedAt: new Date().toISOString(),
+      })
+    );
+  } catch {
+    // Abaikan jika penyimpanan lokal dibatasi
+  }
+}
+
+function mergeItemsById(baseItems = [], remoteItems = []) {
+  const map = new Map();
+
+  for (const item of baseItems) {
+    if (!item?.id) continue;
+    map.set(item.id, {
+      ...item,
+      active: item.active ?? true,
+      reagents: Array.isArray(item.reagents) ? [...item.reagents] : [],
+    });
+  }
+
+  for (const remote of remoteItems) {
+    if (!remote?.id) continue;
+    const prev = map.get(remote.id) || {};
+    map.set(remote.id, {
+      ...prev,
+      ...remote,
+      reagents: Array.isArray(remote.reagents)
+        ? remote.reagents
+        : Array.isArray(prev.reagents)
+        ? prev.reagents
+        : [],
+    });
+  }
+
+  return Array.from(map.values()).filter((item) => item.active !== false);
+}
+
+function attachRemoteReagentsToInstruments(instruments = [], remoteReagents = []) {
+  const activeRemoteReagents = (remoteReagents || []).filter(
+    (r) => r && r.active !== false
+  );
+
+  return instruments.map((inst) => {
+    const existingReagents = Array.isArray(inst.reagents) ? inst.reagents : [];
+    const reagentMap = new Map();
+
+    for (const r of existingReagents) {
+      if (r?.id) reagentMap.set(r.id, r);
+    }
+
+    for (const rem of activeRemoteReagents) {
+      const matchByInstrument =
+        rem.instrumentId &&
+        (rem.instrumentId === inst.id ||
+          rem.instrumentId.replace(/-/g, "_") === inst.id.replace(/-/g, "_"));
+      const matchByType =
+        !rem.instrumentId && rem.typeModelId && rem.typeModelId === inst.typeModelId;
+
+      if (matchByInstrument || matchByType) {
+        const normalizedReagent = {
+          ...rem,
+          packSize: Number(rem.packSize ?? 1),
+          packPrice: Number(rem.packPrice ?? rem.price ?? 0),
+          unit: rem.unit || "test",
+          yieldPct: Number(rem.yieldPct ?? 95),
+          startupVol: Number(rem.startupVol ?? 0),
+          shutdownVol: Number(rem.shutdownVol ?? 0),
+          perSampleVol: Number(rem.perSampleVol ?? 1),
+        };
+        const prev = reagentMap.get(normalizedReagent.id) || {};
+        reagentMap.set(normalizedReagent.id, { ...prev, ...normalizedReagent });
+      }
+    }
+
+    return {
+      ...inst,
+      reagents: Array.from(reagentMap.values()),
+    };
+  });
+}
+
+export function buildMergedPresets(
+  initialPresets,
+  remoteInstruments = [],
+  remoteReagents = [],
+  remoteTypeModels = [],
+  remoteReagentCatalog = []
+) {
+  const baseInstruments = Array.isArray(initialPresets?.instruments)
+    ? initialPresets.instruments
+    : [];
+
+  const mergedInstruments = mergeItemsById(baseInstruments, remoteInstruments);
+  const finalInstruments = attachRemoteReagentsToInstruments(mergedInstruments, remoteReagents);
+
+  const typeMap = new Map();
+  (initialPresets?.typeModels || []).forEach((t) => t?.id && typeMap.set(t.id, t));
+  (remoteTypeModels || []).forEach((t) => t?.id && typeMap.set(t.id, t));
+
+  const catalogSet = new Set([
+    ...(initialPresets?.reagentCatalog || []),
+    ...(remoteReagentCatalog || []),
+  ]);
+
+  return {
+    ...initialPresets,
+    typeModels: Array.from(typeMap.values()),
+    instruments: finalInstruments,
+    reagentCatalog: Array.from(catalogSet),
+  };
+}
+
+export function loadCachedPresets(initialPresets) {
+  const parsed = readRawCache();
+  return buildMergedPresets(
+    initialPresets,
+    parsed.instruments,
+    parsed.reagents,
+    parsed.typeModels,
+    parsed.reagentCatalog
+  );
+}
+
+export async function syncPresetsFromFirebase(initialPresets) {
+  const [instSnap, reagSnap] = await Promise.all([
+    getDocs(collection(db, "dirui_instruments")),
+    getDocs(collection(db, "dirui_reagents")),
+  ]);
+
+  const remoteInstruments = instSnap.docs.map((d) => ({
+    id: d.id,
+    ...d.data(),
+  }));
+
+  const remoteReagents = reagSnap.docs.map((d) => ({
+    id: d.id,
+    ...d.data(),
+  }));
+
+  const prevCache = readRawCache();
+  const mergedCacheInstruments = mergeItemsById(prevCache.instruments, remoteInstruments);
+  const mergedCacheReagents = mergeItemsById(prevCache.reagents, remoteReagents);
+
+  writeRawCache({
+    ...prevCache,
+    instruments: mergedCacheInstruments,
+    reagents: mergedCacheReagents,
+  });
+
+  return buildMergedPresets(
+    initialPresets,
+    mergedCacheInstruments,
+    mergedCacheReagents,
+    prevCache.typeModels,
+    prevCache.reagentCatalog
+  );
+}
+
+export async function saveInstrumentToFirebase(instrument) {
+  if (!instrument?.id) return;
+  const cache = readRawCache();
+  const nextInstruments = mergeItemsById(cache.instruments, [instrument]);
+  writeRawCache({ ...cache, instruments: nextInstruments });
+
+  await setDoc(
+    doc(db, "dirui_instruments", instrument.id),
+    {
+      ...instrument,
+      active: instrument.active ?? true,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+}
+
+export async function saveTypeModelToFirebase(typeModel) {
+  if (!typeModel?.id) return;
+  const cache = readRawCache();
+  const typeMap = new Map(cache.typeModels.map((t) => [t.id, t]));
+  typeMap.set(typeModel.id, typeModel);
+  writeRawCache({ ...cache, typeModels: Array.from(typeMap.values()) });
+}
+
+export async function saveReagentCatalogToFirebase(name) {
+  if (!name) return;
+  const cache = readRawCache();
+  const catalogSet = new Set([...cache.reagentCatalog, name]);
+  writeRawCache({ ...cache, reagentCatalog: Array.from(catalogSet) });
+}
