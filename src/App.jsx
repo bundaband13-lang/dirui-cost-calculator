@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { RotateCcw, Layers } from "lucide-react";
+import { RotateCcw, Layers, Download } from "lucide-react";
 import { INITIAL_PRESETS } from "./engine/presetsDirui";
 import { calculateSampleCost } from "./engine/costCalculator";
 import { DEFAULT_PATIENT_MULTIPLES, projectStockNeeds, simulateVolumeMultiples } from "./engine/stockProjection";
@@ -12,6 +12,7 @@ import {
   saveTypeModelToFirebase,
   saveReagentCatalogToFirebase,
 } from "./utils/catalogSync";
+import { exportReport } from "./utils/exportReport";
 import StepSelectors from "./components/StepSelectors";
 import HeroCostSummary from "./components/HeroCostSummary";
 import ReagentAndCycleTab from "./components/ReagentAndCycleTab";
@@ -184,6 +185,8 @@ export default function App() {
   );
   const [customMultiple, setCustomMultiple] = useState(250);
   const [activeTab, setActiveTab] = useState("reagent");
+  const [exportFormat, setExportFormat] = useState("pdf");
+  const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => saveLocalState("presets", presets), [presets]);
   useEffect(() => saveLocalState("selectedTypeModelId", selectedTypeModelId), [selectedTypeModelId]);
@@ -452,6 +455,36 @@ export default function App() {
   const activeTypeModelName =
     presets.typeModels.find((t) => t.id === selectedTypeModelId)?.name || "IVD";
 
+  const handleExportReport = async () => {
+    setIsExporting(true);
+    try {
+      await exportReport({
+        format: exportFormat,
+        captureElementId: "report-export-area",
+        meta: {
+          typeModelName: activeTypeModelName,
+          instrumentName: activeInstrument?.name || "-",
+          mode: selectedMode,
+          serviceManager: "Aziz Subarkah (Service Manager - Dirui)",
+        },
+        volumeConfig: {
+          ...volumeConfig,
+          repeatRatePct: cycleConfig.repeatRatePct,
+        },
+        summary,
+        reagents: currentReagents,
+        simulationRows,
+        stockProjection,
+        competitor: {
+          name: competitorName,
+          costPerSample: competitorCostPerSample,
+        },
+      });
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const tabs = [
     { id: "reagent", label: "Reagen, QC & Siklus" },
     { id: "bmhp", label: "Consumable / BMHP (Opsional)" },
@@ -464,7 +497,7 @@ export default function App() {
     <div className="min-h-screen bg-gradient-to-b from-red-50/70 via-rose-50/30 to-slate-50 text-slate-900">
       {/* Header Merah DIRUI */}
       <header className="sticky top-0 z-20 border-b border-red-800/30 bg-red-800 text-white shadow-sm">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-red-800 shadow-xs">
               <Layers className="h-5 w-5" />
@@ -479,17 +512,41 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleResetAll}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-red-950/60 px-3 py-1.5 text-xs font-semibold text-red-50 ring-1 ring-white/25 hover:bg-red-950"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> Reset Data
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Pilih Format Export"
+              value={exportFormat}
+              onChange={(e) => setExportFormat(e.target.value)}
+              className="rounded-lg bg-red-950/60 px-2.5 py-1.5 text-xs font-semibold text-white ring-1 ring-white/25 focus:outline-none"
+            >
+              <option value="pdf" className="text-slate-900">PDF (.pdf)</option>
+              <option value="xlsx" className="text-slate-900">Excel (.xlsx)</option>
+              <option value="docx" className="text-slate-900">Word (.docx)</option>
+              <option value="jpeg" className="text-slate-900">JPEG (.jpg)</option>
+            </select>
+
+            <button
+              type="button"
+              disabled={isExporting}
+              onClick={handleExportReport}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-red-900 shadow-xs hover:bg-red-50 disabled:opacity-60"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {isExporting ? "Menyimpan..." : `Save ${exportFormat.toUpperCase()}`}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetAll}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-950/60 px-3 py-1.5 text-xs font-semibold text-red-50 ring-1 ring-white/25 hover:bg-red-950"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Reset Data
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+      <main id="report-export-area" className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
         {/* Step-by-step Dropdown & Input Pasien */}
         <StepSelectors
           typeModels={presets.typeModels}
