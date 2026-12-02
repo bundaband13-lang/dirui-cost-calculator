@@ -22,6 +22,34 @@ import {
   VolumeSimulationSection,
 } from "./components/SimulationAndStockTabs";
 
+function calcWorkDaysPerYear(workDaysPerWeek) {
+  const days = Math.min(7, Math.max(1, Number(workDaysPerWeek) || 7));
+  return days === 7 ? 365 : Math.round(days * 52);
+}
+
+function normalizeReagentsForEngine(reagents = []) {
+  return (reagents || []).map((r) => {
+    const unit = String(r.unit || "mL").trim();
+    const rawPack = Number(r.packSize ?? r.volume ?? 0);
+    if (unit === "L") {
+      return {
+        ...r,
+        packSize: rawPack * 1000,
+        unit: "mL",
+        originalPackSize: rawPack,
+        originalUnit: "L",
+      };
+    }
+    return {
+      ...r,
+      packSize: rawPack,
+      unit,
+      originalPackSize: rawPack,
+      originalUnit: unit,
+    };
+  });
+}
+
 export default function App() {
   const [presets, setPresets] = useState(() => loadCachedPresets(INITIAL_PRESETS));
   const [selectedTypeModelId, setSelectedTypeModelId] = useState(() =>
@@ -90,13 +118,36 @@ export default function App() {
 
   const currentReagents = reagentsByInst[activeInstrument?.id] || [];
 
-  const [volumeConfig, setVolumeConfig] = useState(() =>
-    loadLocalState("volumeConfig", {
+  const normalizedReagentsForCalc = useMemo(
+    () => normalizeReagentsForEngine(currentReagents),
+    [currentReagents]
+  );
+
+  const [volumeConfig, setVolumeConfig] = useState(() => {
+    const saved = loadLocalState("volumeConfig", {
       samplesPerDay: 50,
       workDaysPerWeek: 7,
       workDaysPerYear: 365,
-    })
-  );
+    });
+    const daysPerWeek = Math.min(7, Math.max(1, Number(saved.workDaysPerWeek) || 7));
+    return {
+      ...saved,
+      workDaysPerWeek: daysPerWeek,
+      workDaysPerYear: calcWorkDaysPerYear(daysPerWeek),
+    };
+  });
+
+  const handleVolumeConfigChange = (updater) => {
+    setVolumeConfig((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : { ...prev, ...updater };
+      const daysPerWeek = Math.min(7, Math.max(1, Number(next.workDaysPerWeek) || 7));
+      return {
+        ...next,
+        workDaysPerWeek: daysPerWeek,
+        workDaysPerYear: calcWorkDaysPerYear(daysPerWeek),
+      };
+    });
+  };
 
   const [qcConfig, setQcConfig] = useState(() =>
     loadLocalState("qcConfig", {
@@ -148,20 +199,20 @@ export default function App() {
   const summary = useMemo(
     () =>
       calculateSampleCost({
-        reagents: currentReagents,
+        reagents: normalizedReagentsForCalc,
         qcConfig,
         cycleConfig: { ...cycleConfig, repeatRatePct: cycleConfig.repeatRatePct },
         bmhpConfig,
         volumeConfig,
       }),
-    [currentReagents, qcConfig, cycleConfig, bmhpConfig, volumeConfig]
+    [normalizedReagentsForCalc, qcConfig, cycleConfig, bmhpConfig, volumeConfig]
   );
 
   const simulationRows = useMemo(
     () =>
       simulateVolumeMultiples(
         {
-          reagents: currentReagents,
+          reagents: normalizedReagentsForCalc,
           qcConfig,
           cycleConfig,
           bmhpConfig,
@@ -169,19 +220,19 @@ export default function App() {
         },
         [...DEFAULT_PATIENT_MULTIPLES, customMultiple]
       ),
-    [currentReagents, qcConfig, cycleConfig, bmhpConfig, volumeConfig, customMultiple]
+    [normalizedReagentsForCalc, qcConfig, cycleConfig, bmhpConfig, volumeConfig, customMultiple]
   );
 
   const stockProjection = useMemo(
     () =>
       projectStockNeeds({
-        reagents: currentReagents,
+        reagents: normalizedReagentsForCalc,
         qcConfig,
         cycleConfig,
         bmhpConfig,
         volumeConfig,
       }),
-    [currentReagents, qcConfig, cycleConfig, bmhpConfig, volumeConfig]
+    [normalizedReagentsForCalc, qcConfig, cycleConfig, bmhpConfig, volumeConfig]
   );
 
   const handleAddTypeModel = (name) => {
@@ -458,7 +509,7 @@ export default function App() {
           onSelectMode={setSelectedMode}
           onAddMode={handleAddMode}
           volumeConfig={volumeConfig}
-          onChangeVolumeConfig={setVolumeConfig}
+          onChangeVolumeConfig={handleVolumeConfigChange}
           repeatRatePct={cycleConfig.repeatRatePct}
           onChangeRepeatRate={(val) => setCycleConfig((prev) => ({ ...prev, repeatRatePct: val }))}
         />
