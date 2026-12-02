@@ -3,7 +3,15 @@ import { RotateCcw, Layers } from "lucide-react";
 import { INITIAL_PRESETS } from "./engine/presetsDirui";
 import { calculateSampleCost } from "./engine/costCalculator";
 import { DEFAULT_PATIENT_MULTIPLES, projectStockNeeds, simulateVolumeMultiples } from "./engine/stockProjection";
-import { loadLocalState, saveLocalState } from "./firebase/config";
+import {
+  loadCachedPresets,
+  syncPresetsFromFirebase,
+  loadLocalState,
+  saveLocalState,
+  saveInstrumentToFirebase,
+  saveTypeModelToFirebase,
+  saveReagentCatalogToFirebase,
+} from "./utils/catalogSync";
 import StepSelectors from "./components/StepSelectors";
 import HeroCostSummary from "./components/HeroCostSummary";
 import ReagentAndCycleTab from "./components/ReagentAndCycleTab";
@@ -15,7 +23,7 @@ import {
 } from "./components/SimulationAndStockTabs";
 
 export default function App() {
-  const [presets, setPresets] = useState(() => loadLocalState("presets", INITIAL_PRESETS));
+  const [presets, setPresets] = useState(() => loadCachedPresets(INITIAL_PRESETS));
   const [selectedTypeModelId, setSelectedTypeModelId] = useState(() =>
     loadLocalState("selectedTypeModelId", INITIAL_PRESETS.typeModels[0].id)
   );
@@ -48,11 +56,37 @@ export default function App() {
 
   const [reagentsByInst, setReagentsByInst] = useState(() => {
     const map = {};
-    INITIAL_PRESETS.instruments.forEach((inst) => {
+    presets.instruments.forEach((inst) => {
       map[inst.id] = inst.reagents || [];
     });
     return loadLocalState("reagentsByInst", map);
   });
+
+  useEffect(() => {
+    let isMounted = true;
+
+    syncPresetsFromFirebase(INITIAL_PRESETS)
+      .then((mergedPresets) => {
+        if (!isMounted) return;
+        setPresets(mergedPresets);
+        setReagentsByInst((prev) => {
+          const next = { ...prev };
+          (mergedPresets.instruments || []).forEach((inst) => {
+            if (!next[inst.id] || next[inst.id].length === 0) {
+              next[inst.id] = inst.reagents || [];
+            }
+          });
+          return next;
+        });
+      })
+      .catch(() => {
+        // Tetap memakai cache / INITIAL_PRESETS jika gagal koneksi
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   const currentReagents = reagentsByInst[activeInstrument?.id] || [];
 
@@ -152,11 +186,13 @@ export default function App() {
 
   const handleAddTypeModel = (name) => {
     const id = `type_${Date.now()}`;
+    const newType = { id, name };
     setPresets((prev) => ({
       ...prev,
-      typeModels: [...prev.typeModels, { id, name }],
+      typeModels: [...prev.typeModels, newType],
     }));
     setSelectedTypeModelId(id);
+    saveTypeModelToFirebase(newType).catch(() => {});
   };
 
   const handleAddInstrument = (name) => {
@@ -167,6 +203,7 @@ export default function App() {
       name,
       modes: ["Standard Mode"],
       reagents: [],
+      active: true,
     };
     setPresets((prev) => ({
       ...prev,
@@ -178,19 +215,21 @@ export default function App() {
     }));
     setSelectedInstrumentId(id);
     setSelectedMode("Standard Mode");
+    saveInstrumentToFirebase(newInst).catch(() => {});
   };
 
   const handleAddMode = (modeName) => {
     if (!activeInstrument) return;
+    const updatedModes = Array.from(new Set([...(activeInstrument.modes || []), modeName]));
+    const updatedInst = { ...activeInstrument, modes: updatedModes };
     setPresets((prev) => ({
       ...prev,
       instruments: prev.instruments.map((inst) =>
-        inst.id === activeInstrument.id
-          ? { ...inst, modes: Array.from(new Set([...(inst.modes || []), modeName])) }
-          : inst
+        inst.id === activeInstrument.id ? updatedInst : inst
       ),
     }));
     setSelectedMode(modeName);
+    saveInstrumentToFirebase(updatedInst).catch(() => {});
   };
 
   const handleAddReagentCatalogName = (name) => {
@@ -198,6 +237,18 @@ export default function App() {
       ...prev,
       reagentCatalog: Array.from(new Set([...prev.reagentCatalog, name])),
     }));
+    saveReagentCatalogToFirebase(name).catch(() => {});
+  };
+
+  const syncInstrumentReagents = (instId, nextReagents) => {
+    const targetInst = presets.instruments.find((i) => i.id === instId);
+    if (!targetInst) return;
+    const updatedInst = { ...targetInst, reagents: nextReagents };
+    setPresets((prev) => ({
+      ...prev,
+      instruments: prev.instruments.map((i) => (i.id === instId ? updatedInst : i)),
+    }));
+    saveInstrumentToFirebase(updatedInst).catch(() => {});
   };
 
   const handleAddReagentRow = () => {
@@ -213,28 +264,34 @@ export default function App() {
       shutdownVol: 0,
       perSampleVol: 1,
     };
+    const nextReagents = [...(reagentsByInst[activeInstrument.id] || []), newRow];
     setReagentsByInst((prev) => ({
       ...prev,
-      [activeInstrument.id]: [...(prev[activeInstrument.id] || []), newRow],
+      [activeInstrument.id]: nextReagents,
     }));
+    syncInstrumentReagents(activeInstrument.id, nextReagents);
   };
 
   const handleUpdateReagentRow = (rowId, field, value) => {
     if (!activeInstrument) return;
+    const nextReagents = (reagentsByInst[activeInstrument.id] || []).map((r) =>
+      r.id === rowId ? { ...r, [field]: value } : r
+    );
     setReagentsByInst((prev) => ({
       ...prev,
-      [activeInstrument.id]: (prev[activeInstrument.id] || []).map((r) =>
-        r.id === rowId ? { ...r, [field]: value } : r
-      ),
+      [activeInstrument.id]: nextReagents,
     }));
+    syncInstrumentReagents(activeInstrument.id, nextReagents);
   };
 
   const handleRemoveReagentRow = (rowId) => {
     if (!activeInstrument) return;
+    const nextReagents = (reagentsByInst[activeInstrument.id] || []).filter((r) => r.id !== rowId);
     setReagentsByInst((prev) => ({
       ...prev,
-      [activeInstrument.id]: (prev[activeInstrument.id] || []).filter((r) => r.id !== rowId),
+      [activeInstrument.id]: nextReagents,
     }));
+    syncInstrumentReagents(activeInstrument.id, nextReagents);
   };
 
   const handleToggleBmhpItem = (itemId) => {
@@ -281,8 +338,64 @@ export default function App() {
   };
 
   const handleResetAll = () => {
+    const catalogCacheRaw = window.localStorage.getItem("dirui_ivd_catalog_cache_v1");
+
     window.localStorage.clear();
-    window.location.reload();
+
+    if (catalogCacheRaw) {
+      window.localStorage.setItem("dirui_ivd_catalog_cache_v1", catalogCacheRaw);
+    }
+
+    const baseCatalog = loadCachedPresets(INITIAL_PRESETS);
+    setPresets(baseCatalog);
+
+    const resetReagentsMap = {};
+    (baseCatalog.instruments || []).forEach((inst) => {
+      resetReagentsMap[inst.id] = inst.reagents || [];
+    });
+    setReagentsByInst(resetReagentsMap);
+
+    setSelectedTypeModelId(baseCatalog.typeModels?.[0]?.id || INITIAL_PRESETS.typeModels[0].id);
+    setSelectedInstrumentId(baseCatalog.instruments?.[0]?.id || "");
+    setSelectedMode(baseCatalog.instruments?.[0]?.modes?.[0] || "Standard Mode");
+
+    setVolumeConfig({
+      samplesPerDay: 50,
+      workDaysPerWeek: 7,
+      workDaysPerYear: 365,
+    });
+
+    setQcConfig({
+      levelsActive: 2,
+      runsPerDay: 1,
+      levels: INITIAL_PRESETS.defaultQcLevels,
+    });
+
+    setCycleConfig({
+      startupRunsPerDay: 1,
+      shutdownRunsPerDay: 1,
+      maintCostPerCycle: 0,
+      maintCyclesPerMonth: 4,
+      calCostPerSession: 0,
+      calSessionsPerYear: 1,
+      repeatRatePct: 0,
+    });
+
+    setBmhpConfig({
+      enabled: false,
+      items: INITIAL_PRESETS.bmhpCatalog,
+    });
+
+    setCompetitorName("Kompetitor A");
+    setCompetitorCostPerSample(45000);
+    setCustomMultiple(250);
+    setActiveTab("reagent");
+
+    syncPresetsFromFirebase(INITIAL_PRESETS)
+      .then((mergedPresets) => {
+        setPresets(mergedPresets);
+      })
+      .catch(() => {});
   };
 
   const activeTypeModelName =
