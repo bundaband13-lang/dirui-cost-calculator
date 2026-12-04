@@ -23,6 +23,8 @@ import {
   VolumeSimulationSection,
 } from "./components/SimulationAndStockTabs";
 
+const CREATOR_CREDIT = "Created by Aziz Subarkah • Service Manager Dirui";
+
 function calcWorkDaysPerYear(workDaysPerWeek) {
   const days = Math.min(7, Math.max(1, Number(workDaysPerWeek) || 7));
   return days === 7 ? 365 : Math.round(days * 52);
@@ -509,6 +511,9 @@ export default function App() {
               <p className="text-xs text-red-100">
                 Analisis Biaya per Sampel, Kapasitas Kit, Stok 1–3 Bulan &amp; Simulasi Kompetitor
               </p>
+              <p className="mt-0.5 text-[11px] font-semibold text-red-100/95">
+                {CREATOR_CREDIT}
+              </p>
             </div>
           </div>
 
@@ -659,6 +664,13 @@ export default function App() {
           />
         )}
       </main>
+
+      <footer className="border-t border-red-100 bg-white py-4 text-center text-xs text-slate-600">
+        <p className="font-semibold text-red-900">{CREATOR_CREDIT}</p>
+        <p className="mt-0.5 text-[11px] text-slate-500">
+          Ruang Dirui • DIRUI IVD Cost per Sample Calculator
+        </p>
+      </footer>
     </div>
   );
 }
