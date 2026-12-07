@@ -5,7 +5,10 @@ import { calculateSampleCost } from "./engine/costCalculator";
 import { DEFAULT_PATIENT_MULTIPLES, projectStockNeeds, simulateVolumeMultiples } from "./engine/stockProjection";
 import {
   loadCachedPresets,
+  loadCachedMasterByInstMode,
   syncPresetsFromFirebase,
+  saveMasterProfilesToFirebase,
+  subscribeMasterProfilesFromFirebase,
   loadLocalState,
   saveLocalState,
   saveInstrumentToFirebase,
@@ -69,7 +72,6 @@ export default function App() {
   const [presets, setPresets] = useState(() => loadCachedPresets(INITIAL_PRESETS));
   const [roleMode, setRoleMode] = useState(() => loadLocalState("ruang_dirui_role_mode", "user"));
 
-  // State modal PIN Admin Master
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
@@ -105,7 +107,11 @@ export default function App() {
   }, [activeInstrument, selectedMode]);
 
   const [masterByInstMode, setMasterByInstMode] = useState(() => {
-    const initialMap = loadLocalState("ruang_dirui_master_by_inst_mode_v1", {});
+    const cachedMaster = loadCachedMasterByInstMode();
+    const initialMap = {
+      ...loadLocalState("ruang_dirui_master_by_inst_mode_v1", {}),
+      ...cachedMaster,
+    };
     const nextMap = { ...initialMap };
     (presets.instruments || []).forEach((inst) => {
       const modes = inst.modes?.length ? inst.modes : ["Standard Mode"];
@@ -162,8 +168,22 @@ export default function App() {
         // Tetap memakai cache / INITIAL_PRESETS jika gagal koneksi
       });
 
+    const unsubscribeMaster = subscribeMasterProfilesFromFirebase((remoteMaster) => {
+      if (!isMounted || !remoteMaster) return;
+      setMasterByInstMode((prev) => ({
+        ...prev,
+        ...remoteMaster,
+      }));
+      // Saat Admin Master mengubah setting master di Firebase, bersihkan override lokal
+      // agar semua perangkat user otomatis memakai setting master terbaru
+      setUserOverridesByInstMode({});
+    });
+
     return () => {
       isMounted = false;
+      if (typeof unsubscribeMaster === "function") {
+        unsubscribeMaster();
+      }
     };
   }, []);
 
@@ -282,7 +302,6 @@ export default function App() {
   useEffect(() => saveLocalState("competitorName", competitorName), [competitorName]);
   useEffect(() => saveLocalState("competitorCostPerSample", competitorCostPerSample), [competitorCostPerSample]);
 
-  // Handler switch ke User (langsung) atau ke Admin Master (wajib lewat PIN)
   const handleSelectUserMode = () => {
     setRoleMode("user");
     setPinError("");
@@ -402,10 +421,13 @@ export default function App() {
     const profileKey = buildModeProfileKey(instId, modeName);
 
     if (roleMode === "admin") {
-      setMasterByInstMode((prev) => ({
-        ...prev,
+      const updatedMaster = {
+        ...masterByInstMode,
         [profileKey]: nextReagents,
-      }));
+      };
+      setMasterByInstMode(updatedMaster);
+      saveMasterProfilesToFirebase(updatedMaster).catch(() => {});
+
       setUserOverridesByInstMode((prev) => {
         const copy = { ...prev };
         delete copy[profileKey];
@@ -639,7 +661,6 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Switch Mode User vs Admin Master (pakai PIN untuk masuk ke Admin Master) */}
             <div className="flex items-center rounded-lg bg-red-950/60 p-0.5 text-xs ring-1 ring-white/25">
               <button
                 type="button"
@@ -704,7 +725,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Modal Input PIN Admin Master */}
       {isPinModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <div className="w-full max-w-sm rounded-2xl border border-red-200 bg-white p-5 shadow-xl">
