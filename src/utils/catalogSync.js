@@ -1,7 +1,8 @@
-import { collection, doc, getDocs, setDoc } from "firebase/firestore";
+import { collection, doc, getDocs, onSnapshot, setDoc } from "firebase/firestore";
 import { db } from "../firebase";
 
 const CACHE_KEY = "dirui_ivd_catalog_cache_v1";
+const MASTER_PROFILES_DOC_REF = () => doc(db, "ruang_dirui_master", "reagents_by_mode");
 
 export function loadLocalState(key, fallbackValue) {
   try {
@@ -23,16 +24,34 @@ export function saveLocalState(key, value) {
 function readRawCache() {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
-    if (!raw) return { instruments: [], reagents: [], typeModels: [], reagentCatalog: [] };
+    if (!raw) {
+      return {
+        instruments: [],
+        reagents: [],
+        typeModels: [],
+        reagentCatalog: [],
+        masterByInstMode: {},
+      };
+    }
     const parsed = JSON.parse(raw);
     return {
       instruments: Array.isArray(parsed.instruments) ? parsed.instruments : [],
       reagents: Array.isArray(parsed.reagents) ? parsed.reagents : [],
       typeModels: Array.isArray(parsed.typeModels) ? parsed.typeModels : [],
       reagentCatalog: Array.isArray(parsed.reagentCatalog) ? parsed.reagentCatalog : [],
+      masterByInstMode:
+        parsed.masterByInstMode && typeof parsed.masterByInstMode === "object"
+          ? parsed.masterByInstMode
+          : {},
     };
   } catch {
-    return { instruments: [], reagents: [], typeModels: [], reagentCatalog: [] };
+    return {
+      instruments: [],
+      reagents: [],
+      typeModels: [],
+      reagentCatalog: [],
+      masterByInstMode: {},
+    };
   }
 }
 
@@ -165,6 +184,11 @@ export function loadCachedPresets(initialPresets) {
   );
 }
 
+export function loadCachedMasterByInstMode() {
+  const parsed = readRawCache();
+  return parsed.masterByInstMode || {};
+}
+
 export async function syncPresetsFromFirebase(initialPresets) {
   const [instSnap, reagSnap] = await Promise.all([
     getDocs(collection(db, "dirui_instruments")),
@@ -200,6 +224,51 @@ export async function syncPresetsFromFirebase(initialPresets) {
   );
 }
 
+export async function saveMasterProfilesToFirebase(masterByInstMode) {
+  if (!masterByInstMode || typeof masterByInstMode !== "object") return;
+  const cache = readRawCache();
+  writeRawCache({
+    ...cache,
+    masterByInstMode,
+  });
+
+  await setDoc(
+    MASTER_PROFILES_DOC_REF(),
+    {
+      masterByInstMode,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+}
+
+export function subscribeMasterProfilesFromFirebase(onUpdate) {
+  return onSnapshot(
+    MASTER_PROFILES_DOC_REF(),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() || {};
+      const remoteMaster =
+        data.masterByInstMode && typeof data.masterByInstMode === "object"
+          ? data.masterByInstMode
+          : {};
+
+      const cache = readRawCache();
+      writeRawCache({
+        ...cache,
+        masterByInstMode: remoteMaster,
+      });
+
+      if (typeof onUpdate === "function") {
+        onUpdate(remoteMaster);
+      }
+    },
+    () => {
+      // Tetap memakai cache lokal jika koneksi terputus
+    }
+  );
+}
+
 export async function saveInstrumentToFirebase(instrument) {
   if (!instrument?.id) return;
   const cache = readRawCache();
@@ -223,6 +292,15 @@ export async function saveTypeModelToFirebase(typeModel) {
   const typeMap = new Map(cache.typeModels.map((t) => [t.id, t]));
   typeMap.set(typeModel.id, typeModel);
   writeRawCache({ ...cache, typeModels: Array.from(typeMap.values()) });
+
+  await setDoc(
+    doc(db, "dirui_type_models", typeModel.id),
+    {
+      ...typeModel,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
 }
 
 export async function saveReagentCatalogToFirebase(name) {
@@ -230,4 +308,19 @@ export async function saveReagentCatalogToFirebase(name) {
   const cache = readRawCache();
   const catalogSet = new Set([...cache.reagentCatalog, name]);
   writeRawCache({ ...cache, reagentCatalog: Array.from(catalogSet) });
+
+  const docId = String(name)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_");
+  if (docId) {
+    await setDoc(
+      doc(db, "dirui_reagent_catalog", docId),
+      {
+        name,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  }
 }
