@@ -7,6 +7,7 @@ import {
   loadCachedPresets,
   loadCachedMasterByInstMode,
   syncPresetsFromFirebase,
+  subscribeInstrumentsFromFirebase,
   saveMasterProfilesToFirebase,
   subscribeMasterProfilesFromFirebase,
   loadLocalState,
@@ -68,6 +69,30 @@ function buildModeProfileKey(instId, modeName) {
   return `${instId || "default"}::${getModeKey(modeName)}`;
 }
 
+function buildMasterMapFromInstruments(instruments = [], existingMap = {}) {
+  const next = { ...existingMap };
+  (instruments || []).forEach((inst) => {
+    const modes = inst.modes?.length ? inst.modes : ["Standard Mode"];
+    modes.forEach((m) => {
+      const key = buildModeProfileKey(inst.id, m);
+      const modeSpecificList = inst.modePresets?.[getModeKey(m)];
+      if (Array.isArray(modeSpecificList) && modeSpecificList.length > 0) {
+        next[key] = modeSpecificList;
+      } else if (Array.isArray(inst.reagents) && inst.reagents.length > 0) {
+        const factor = getModeKey(m).includes("diff") ? 1.15 : 1;
+        next[key] = inst.reagents.map((r) => ({
+          ...r,
+          perSampleVol:
+            r.perSampleVol !== undefined
+              ? Number((Number(r.perSampleVol) * factor).toFixed(4))
+              : r.perSampleVol,
+        }));
+      }
+    });
+  });
+  return next;
+}
+
 export default function App() {
   const [presets, setPresets] = useState(() => loadCachedPresets(INITIAL_PRESETS));
   const [roleMode, setRoleMode] = useState(() => loadLocalState("ruang_dirui_role_mode", "user"));
@@ -112,24 +137,7 @@ export default function App() {
       ...loadLocalState("ruang_dirui_master_by_inst_mode_v1", {}),
       ...cachedMaster,
     };
-    const nextMap = { ...initialMap };
-    (presets.instruments || []).forEach((inst) => {
-      const modes = inst.modes?.length ? inst.modes : ["Standard Mode"];
-      modes.forEach((m) => {
-        const key = buildModeProfileKey(inst.id, m);
-        if (!nextMap[key]) {
-          const factor = getModeKey(m).includes("diff") ? 1.15 : 1;
-          nextMap[key] = (inst.reagents || []).map((r) => ({
-            ...r,
-            perSampleVol:
-              r.perSampleVol !== undefined
-                ? Number((Number(r.perSampleVol) * factor).toFixed(4))
-                : r.perSampleVol,
-          }));
-        }
-      });
-    });
-    return nextMap;
+    return buildMasterMapFromInstruments(presets.instruments || [], initialMap);
   });
 
   const [userOverridesByInstMode, setUserOverridesByInstMode] = useState(() =>
@@ -143,30 +151,24 @@ export default function App() {
       .then((mergedPresets) => {
         if (!isMounted) return;
         setPresets(mergedPresets);
-        setMasterByInstMode((prev) => {
-          const next = { ...prev };
-          (mergedPresets.instruments || []).forEach((inst) => {
-            const modes = inst.modes?.length ? inst.modes : ["Standard Mode"];
-            modes.forEach((m) => {
-              const key = buildModeProfileKey(inst.id, m);
-              if (!next[key] || next[key].length === 0) {
-                const factor = getModeKey(m).includes("diff") ? 1.15 : 1;
-                next[key] = (inst.reagents || []).map((r) => ({
-                  ...r,
-                  perSampleVol:
-                    r.perSampleVol !== undefined
-                      ? Number((Number(r.perSampleVol) * factor).toFixed(4))
-                      : r.perSampleVol,
-                }));
-              }
-            });
-          });
-          return next;
-        });
+        setMasterByInstMode((prev) =>
+          buildMasterMapFromInstruments(mergedPresets.instruments || [], prev)
+        );
       })
       .catch(() => {
         // Tetap memakai cache / INITIAL_PRESETS jika gagal koneksi
       });
+
+    const unsubscribeInstruments = subscribeInstrumentsFromFirebase(
+      INITIAL_PRESETS,
+      (mergedPresets, remoteInstruments) => {
+        if (!isMounted) return;
+        setPresets(mergedPresets);
+        setMasterByInstMode((prev) =>
+          buildMasterMapFromInstruments(remoteInstruments || mergedPresets.instruments || [], prev)
+        );
+      }
+    );
 
     const unsubscribeMaster = subscribeMasterProfilesFromFirebase((remoteMaster) => {
       if (!isMounted || !remoteMaster) return;
@@ -174,13 +176,14 @@ export default function App() {
         ...prev,
         ...remoteMaster,
       }));
-      // Saat Admin Master mengubah setting master di Firebase, bersihkan override lokal
-      // agar semua perangkat user otomatis memakai setting master terbaru
       setUserOverridesByInstMode({});
     });
 
     return () => {
       isMounted = false;
+      if (typeof unsubscribeInstruments === "function") {
+        unsubscribeInstruments();
+      }
       if (typeof unsubscribeMaster === "function") {
         unsubscribeMaster();
       }
@@ -373,7 +376,9 @@ export default function App() {
       typeModels: [...prev.typeModels, newType],
     }));
     setSelectedTypeModelId(id);
-    saveTypeModelToFirebase(newType).catch(() => {});
+    saveTypeModelToFirebase(newType).catch((err) => {
+      console.error("Gagal simpan Type/Model ke Firebase:", err);
+    });
   };
 
   const handleAddInstrument = (name) => {
@@ -392,7 +397,9 @@ export default function App() {
     }));
     setSelectedInstrumentId(id);
     setSelectedMode(newInst.modes[0]);
-    saveInstrumentToFirebase(newInst).catch(() => {});
+    saveInstrumentToFirebase(newInst).catch((err) => {
+      console.error("Gagal simpan Instrument ke Firebase:", err);
+    });
   };
 
   const handleAddMode = (modeName) => {
@@ -406,7 +413,9 @@ export default function App() {
       ),
     }));
     setSelectedMode(modeName);
-    saveInstrumentToFirebase(updatedInst).catch(() => {});
+    saveInstrumentToFirebase(updatedInst).catch((err) => {
+      console.error("Gagal simpan Mode ke Firebase:", err);
+    });
   };
 
   const handleAddReagentCatalogName = (name) => {
@@ -414,7 +423,9 @@ export default function App() {
       ...prev,
       reagentCatalog: Array.from(new Set([...prev.reagentCatalog, name])),
     }));
-    saveReagentCatalogToFirebase(name).catch(() => {});
+    saveReagentCatalogToFirebase(name).catch((err) => {
+      console.error("Gagal simpan Katalog Reagen ke Firebase:", err);
+    });
   };
 
   const commitModeReagents = (instId, modeName, nextReagents) => {
@@ -426,7 +437,9 @@ export default function App() {
         [profileKey]: nextReagents,
       };
       setMasterByInstMode(updatedMaster);
-      saveMasterProfilesToFirebase(updatedMaster).catch(() => {});
+      saveMasterProfilesToFirebase(updatedMaster).catch((err) => {
+        console.error("Gagal simpan Master Profiles ke Firebase:", err);
+      });
 
       setUserOverridesByInstMode((prev) => {
         const copy = { ...prev };
@@ -448,7 +461,9 @@ export default function App() {
           ...prev,
           instruments: prev.instruments.map((i) => (i.id === instId ? updatedInst : i)),
         }));
-        saveInstrumentToFirebase(updatedInst).catch(() => {});
+        saveInstrumentToFirebase(updatedInst).catch((err) => {
+          console.error("Gagal update Instrument reagents ke Firebase:", err);
+        });
       }
     } else {
       setUserOverridesByInstMode((prev) => ({
