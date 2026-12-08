@@ -84,14 +84,31 @@ function mergeItemsById(baseItems = [], remoteItems = []) {
   for (const remote of remoteItems) {
     if (!remote?.id) continue;
     const prev = map.get(remote.id) || {};
+    const prevUpdated = Date.parse(prev.updatedAt || 0) || 0;
+    const remUpdated = Date.parse(remote.updatedAt || 0) || 0;
+
+    // Jika dokumen remote punya timestamp lebih baru atau sama, utamakan data remote
+    const chosenReagents = Array.isArray(remote.reagents)
+      ? remote.reagents
+      : Array.isArray(prev.reagents)
+      ? prev.reagents
+      : [];
+
+    const chosenModes = Array.isArray(remote.modes)
+      ? remote.modes
+      : Array.isArray(prev.modes)
+      ? prev.modes
+      : undefined;
+
     map.set(remote.id, {
       ...prev,
       ...remote,
-      reagents: Array.isArray(remote.reagents)
-        ? remote.reagents
-        : Array.isArray(prev.reagents)
-        ? prev.reagents
-        : [],
+      ...(chosenModes ? { modes: chosenModes } : {}),
+      reagents: chosenReagents,
+      updatedAt:
+        remUpdated >= prevUpdated
+          ? remote.updatedAt || prev.updatedAt || new Date().toISOString()
+          : prev.updatedAt,
     });
   }
 
@@ -190,9 +207,11 @@ export function loadCachedMasterByInstMode() {
 }
 
 export async function syncPresetsFromFirebase(initialPresets) {
-  const [instSnap, reagSnap] = await Promise.all([
+  const [instSnap, reagSnap, typeSnap, catSnap] = await Promise.all([
     getDocs(collection(db, "dirui_instruments")),
     getDocs(collection(db, "dirui_reagents")),
+    getDocs(collection(db, "dirui_type_models")).catch(() => null),
+    getDocs(collection(db, "dirui_reagent_catalog")).catch(() => null),
   ]);
 
   const remoteInstruments = instSnap.docs.map((d) => ({
@@ -205,22 +224,75 @@ export async function syncPresetsFromFirebase(initialPresets) {
     ...d.data(),
   }));
 
+  const remoteTypeModels = typeSnap
+    ? typeSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    : [];
+
+  const remoteReagentCatalog = catSnap
+    ? catSnap.docs.map((d) => d.data()?.name || d.id).filter(Boolean)
+    : [];
+
   const prevCache = readRawCache();
   const mergedCacheInstruments = mergeItemsById(prevCache.instruments, remoteInstruments);
   const mergedCacheReagents = mergeItemsById(prevCache.reagents, remoteReagents);
+
+  const typeMap = new Map((prevCache.typeModels || []).map((t) => [t.id, t]));
+  remoteTypeModels.forEach((t) => t?.id && typeMap.set(t.id, t));
+  const mergedTypeModels = Array.from(typeMap.values());
+
+  const mergedCatalog = Array.from(
+    new Set([...(prevCache.reagentCatalog || []), ...remoteReagentCatalog])
+  );
 
   writeRawCache({
     ...prevCache,
     instruments: mergedCacheInstruments,
     reagents: mergedCacheReagents,
+    typeModels: mergedTypeModels,
+    reagentCatalog: mergedCatalog,
   });
 
   return buildMergedPresets(
     initialPresets,
     mergedCacheInstruments,
     mergedCacheReagents,
-    prevCache.typeModels,
-    prevCache.reagentCatalog
+    mergedTypeModels,
+    mergedCatalog
+  );
+}
+
+export function subscribeInstrumentsFromFirebase(initialPresets, onUpdate) {
+  return onSnapshot(
+    collection(db, "dirui_instruments"),
+    (snap) => {
+      const remoteInstruments = snap.docs.map((d) => ({
+        id: d.id,
+        ...d.data(),
+      }));
+
+      const prevCache = readRawCache();
+      const mergedCacheInstruments = mergeItemsById(prevCache.instruments, remoteInstruments);
+
+      writeRawCache({
+        ...prevCache,
+        instruments: mergedCacheInstruments,
+      });
+
+      const mergedPresets = buildMergedPresets(
+        initialPresets,
+        mergedCacheInstruments,
+        prevCache.reagents,
+        prevCache.typeModels,
+        prevCache.reagentCatalog
+      );
+
+      if (typeof onUpdate === "function") {
+        onUpdate(mergedPresets, remoteInstruments);
+      }
+    },
+    () => {
+      // Tetap memakai cache lokal jika koneksi terputus
+    }
   );
 }
 
