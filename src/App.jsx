@@ -27,7 +27,7 @@ import {
   VolumeSimulationSection,
 } from "./components/SimulationAndStockTabs";
 
-const CREATOR_CREDIT = "Created by Aziz Subarkah • Service Manager Dirui";
+const CREATOR_CREDIT = "Created by Aziz Subarkah • Service Engineer Dirui";
 const ADMIN_PIN = "123456"; // Ganti dengan PIN rahasia Admin Master Ruang Dirui Anda
 
 function calcWorkDaysPerYear(workDaysPerWeek) {
@@ -624,7 +624,7 @@ export default function App() {
           typeModelName: activeTypeModelName,
           instrumentName: activeInstrument?.name || "-",
           mode: selectedMode,
-          serviceManager: "Aziz Subarkah (Service Manager - Dirui)",
+          serviceManager: "Aziz Subarkah (Service Engineer - Dirui)",
         },
         volumeConfig: {
           ...volumeConfig,
