@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Plus, Trash2, Info } from "lucide-react";
+import React, { useMemo, useRef, useState, useEffect, useCallback } from "react";
+import { Plus, Trash2, Info, Search, X, Check } from "lucide-react";
 
 const formatIDR = (val) =>
   new Intl.NumberFormat("id-ID", {
@@ -12,6 +12,255 @@ const formatNum = (val) =>
   new Intl.NumberFormat("id-ID", { maximumFractionDigits: 1 }).format(
     Number.isFinite(val) ? val : 0
   );
+
+const CATEGORY_FILTERS = [
+  { id: "all", label: "Semua" },
+  { id: "chemistry", label: "Chemistry" },
+  { id: "hematology", label: "Hematology" },
+  { id: "cleaner", label: "Cleaner/Diluent" },
+];
+
+function classifyReagentCategory(name = "") {
+  const n = String(name).toLowerCase();
+  if (
+    /(diluent|lyse|cleaner|rinse|probe|wash|hypoclean|detergent|sheath)/.test(n)
+  ) {
+    return "cleaner";
+  }
+  if (/(cbc|diff|wbc|rbc|plt|hgb|ret|mcv|mch)/.test(n)) {
+    return "hematology";
+  }
+  return "chemistry";
+}
+
+function ReagentSearchCombobox({
+  value,
+  options,
+  onChange,
+  onAddAndSelect,
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState(value || "");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [menuPos, setMenuPos] = useState({ top: 0, left: 0, width: 256 });
+  const containerRef = useRef(null);
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    setQuery(value || "");
+  }, [value]);
+
+  const updateMenuPosition = useCallback(() => {
+    if (!inputRef.current) return;
+    const rect = inputRef.current.getBoundingClientRect();
+    const menuWidth = Math.max(rect.width, 256);
+    const clampedLeft = Math.min(
+      Math.max(8, rect.left),
+      window.innerWidth - menuWidth - 8
+    );
+    setMenuPos({
+      top: rect.bottom + 4,
+      left: clampedLeft,
+      width: menuWidth,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+    window.addEventListener("scroll", updateMenuPosition, true);
+    window.addEventListener("resize", updateMenuPosition);
+    return () => {
+      window.removeEventListener("scroll", updateMenuPosition, true);
+      window.removeEventListener("resize", updateMenuPosition);
+    };
+  }, [open, updateMenuPosition]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) {
+        setOpen(false);
+        setQuery(value || "");
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [value]);
+
+  const filteredOptions = useMemo(() => {
+    const unique = Array.from(new Set((options || []).filter(Boolean)));
+    const trimmed = query.trim().toLowerCase();
+
+    return unique.filter((item) => {
+      const matchSearch = !trimmed || item.toLowerCase().includes(trimmed);
+      const matchCategory =
+        trimmed.length > 0 ||
+        categoryFilter === "all" ||
+        classifyReagentCategory(item) === categoryFilter;
+      return matchSearch && matchCategory;
+    });
+  }, [options, query, categoryFilter]);
+
+  const exactMatch = useMemo(() => {
+    const trimmed = query.trim().toLowerCase();
+    if (!trimmed) return true;
+    return (options || []).some((item) => String(item).toLowerCase() === trimmed);
+  }, [options, query]);
+
+  const handleSelectOption = (opt) => {
+    onChange(opt);
+    setQuery(opt);
+    setOpen(false);
+  };
+
+  const handleCreateNew = () => {
+    const cleanName = query.trim();
+    if (!cleanName) return;
+    if (onAddAndSelect) {
+      onAddAndSelect(cleanName);
+    } else {
+      onChange(cleanName);
+    }
+    setQuery(cleanName);
+    setOpen(false);
+  };
+
+  return (
+    <div ref={containerRef} className="relative w-44">
+      <div className="relative flex items-center">
+        <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-slate-400" />
+        <input
+          ref={inputRef}
+          type="text"
+          value={query}
+          placeholder="Cari / ketik reagen..."
+          onFocus={() => {
+            updateMenuPosition();
+            setOpen(true);
+            setQuery("");
+          }}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            if (!open) {
+              updateMenuPosition();
+              setOpen(true);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setOpen(false);
+              setQuery(value || "");
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              if (filteredOptions.length > 0) {
+                handleSelectOption(filteredOptions[0]);
+              } else if (!exactMatch && query.trim()) {
+                handleCreateNew();
+              }
+            }
+          }}
+          className="w-full rounded-md border border-slate-200 bg-white py-1.5 pr-6 pl-7 text-xs font-medium text-slate-800 focus:border-red-500 focus:outline-none"
+        />
+        {query ? (
+          <button
+            type="button"
+            onClick={() => {
+              setQuery("");
+              setCategoryFilter("all");
+              updateMenuPosition();
+              setOpen(true);
+            }}
+            className="absolute right-1.5 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            title="Bersihkan pencarian"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        ) : null}
+      </div>
+
+      {open && (
+        <div
+          style={{
+            top: `${menuPos.top}px`,
+            left: `${menuPos.left}px`,
+            width: `${menuPos.width}px`,
+          }}
+          className="fixed z-40 rounded-lg border border-red-200 bg-white py-1.5 shadow-xl"
+        >
+          <div className="flex flex-wrap gap-1 border-b border-slate-100 px-2 pb-1.5">
+            {CATEGORY_FILTERS.map((cat) => {
+              const active = categoryFilter === cat.id && !query.trim();
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setQuery("");
+                    setCategoryFilter(cat.id);
+                  }}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                    active
+                      ? "bg-red-700 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-red-50 hover:text-red-800"
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-1 max-h-48 overflow-y-auto">
+            {filteredOptions.length > 0 ? (
+              filteredOptions.map((opt) => {
+                const isSelected = opt === value;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectOption(opt);
+                    }}
+                    className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
+                      isSelected
+                        ? "bg-red-50 font-bold text-red-900"
+                        : "text-slate-700 hover:bg-red-50/60"
+                    }`}
+                  >
+                    <span className="truncate">{opt}</span>
+                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-red-700" />}
+                  </button>
+                );
+              })
+            ) : (
+              <div className="px-3 py-2 text-[11px] text-slate-500">
+                Tidak ada reagen cocok dengan filter/pencarian.
+              </div>
+            )}
+          </div>
+
+          {!exactMatch && query.trim() && (
+            <div className="mt-1 border-t border-slate-100 pt-1">
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleCreateNew();
+                }}
+                className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs font-semibold text-red-800 hover:bg-red-50"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Tambah &ldquo;{query.trim()}&rdquo; &amp; Pakai</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function ReagentAndCycleTab({
   reagents,
@@ -35,9 +284,13 @@ export default function ReagentAndCycleTab({
     setNewCatalogName("");
   };
 
+  const handleAddAndSelectForRow = (rowId, cleanName) => {
+    onAddReagentCatalogName(cleanName);
+    onUpdateReagentRow(rowId, "name", cleanName);
+  };
+
   return (
     <div className="space-y-6">
-      {/* Bagian Reagen + Kapasitas Tes per Kemasan + Yield % */}
       <div className="rounded-2xl border border-red-200 bg-white p-5 shadow-sm">
         <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div>
@@ -101,21 +354,16 @@ export default function ReagentAndCycleTab({
             <tbody className="divide-y divide-slate-100">
               {reagents.map((r) => {
                 const stat = reagentBreakdown.find((b) => b.id === r.id) || {};
-                const options = Array.from(new Set([...reagentCatalog, r.name].filter(Boolean)));
+                const options = Array.from(new Set([...(reagentCatalog || []), r.name].filter(Boolean)));
                 return (
                   <tr key={r.id} className="hover:bg-red-50/20">
                     <td className="p-2">
-                      <select
+                      <ReagentSearchCombobox
                         value={r.name}
-                        onChange={(e) => onUpdateReagentRow(r.id, "name", e.target.value)}
-                        className="w-36 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium"
-                      >
-                        {options.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
+                        options={options}
+                        onChange={(val) => onUpdateReagentRow(r.id, "name", val)}
+                        onAddAndSelect={(val) => handleAddAndSelectForRow(r.id, val)}
+                      />
                     </td>
                     <td className="p-2">
                       <input
@@ -229,7 +477,6 @@ export default function ReagentAndCycleTab({
         </div>
       </div>
 
-      {/* Bagian QC (0–3 Level), StartUp/ShutDown, Maintenance & Kalibrasi Tahunan */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-2xl border border-red-200 bg-white p-5 shadow-sm">
           <h4 className="text-sm font-bold text-red-950">
