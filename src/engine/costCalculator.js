@@ -37,6 +37,67 @@ export function getTestsPerPack({ packSize, unit = "mL", perSampleVol, yieldPct 
   return { theoreticalTestsPerPack, actualTestsPerPack };
 }
 
+export function getBmhpItemCosts(
+  item,
+  { annualPatients = 18250, workDaysPerYear = 365 } = {}
+) {
+  const safeAnnualPatients = Math.max(Number(annualPatients) || 1, 1);
+  const safeWorkDays = Math.max(Number(workDaysPerYear) || 365, 1);
+  const mode = item?.allocationMode || "per_sample";
+  const packPrice = Math.max(Number(item?.packPrice) || 0, 0);
+
+  if (mode === "periodic_months") {
+    const intervalMonths = Math.max(Number(item?.intervalMonths) || 1, 0.1);
+    const qtyPerCycle = Math.max(Number(item?.qtyPerCycle) || 1, 0);
+    const cyclesPerYear = 12 / intervalMonths;
+    const annualCost = packPrice * qtyPerCycle * cyclesPerYear;
+    const perSampleCost = annualCost / safeAnnualPatients;
+
+    return {
+      mode,
+      cyclesPerYear,
+      annualCost,
+      perSampleCost,
+    };
+  }
+
+  if (mode === "operating_hours") {
+    const lifespanHours = Math.max(Number(item?.lifespanHours) || 1, 1);
+    const hoursPerDay = Math.max(Number(item?.hoursPerDay) || 1, 0.1);
+    const qtyPerCycle = Math.max(Number(item?.qtyPerCycle) || 1, 0);
+    const daysPerCycle = lifespanHours / hoursPerDay;
+    const cyclesPerYear = safeWorkDays / daysPerCycle;
+    const annualCost = packPrice * qtyPerCycle * cyclesPerYear;
+    const perSampleCost = annualCost / safeAnnualPatients;
+
+    return {
+      mode,
+      daysPerCycle,
+      cyclesPerYear,
+      annualCost,
+      perSampleCost,
+    };
+  }
+
+  // Default: mode === "per_sample"
+  const unitCost = getEffectiveUnitCost(
+    packPrice,
+    item?.packSize,
+    item?.unit || "test",
+    item?.yieldPct ?? 100
+  );
+  const qtyPerSample = Math.max(Number(item?.qtyPerSample) || 0, 0);
+  const perSampleCost = unitCost * qtyPerSample;
+  const annualCost = perSampleCost * safeAnnualPatients;
+
+  return {
+    mode: "per_sample",
+    cyclesPerYear: 0,
+    annualCost,
+    perSampleCost,
+  };
+}
+
 export function calculateSampleCost({
   reagents = [],
   qcConfig = { levelsActive: 0, runsPerDay: 0, levels: [] },
@@ -122,19 +183,20 @@ export function calculateSampleCost({
   const costWithoutBmhp = basePreRepeat + repeatAdjustmentPerSample;
 
   let bmhpPerSample = 0;
-  if (bmhpConfig?.enabled && Array.isArray(bmhpConfig.items)) {
-    bmhpPerSample = bmhpConfig.items
-      .filter((item) => item.enabled !== false)
-      .reduce((sum, item) => {
-        const unitCost = getEffectiveUnitCost(
-          item.packPrice,
-          item.packSize,
-          item.unit || "test",
-          item.yieldPct ?? 100
-        );
-        const qtyPerSample = Math.max(Number(item.qtyPerSample) || 0, 0);
-        return sum + unitCost * qtyPerSample;
-      }, 0);
+  const bmhpBreakdown = [];
+
+  if (Array.isArray(bmhpConfig?.items)) {
+    bmhpConfig.items.forEach((item) => {
+      const isEnabled = item.enabled !== false;
+      const calcItem = getBmhpItemCosts(item, { annualPatients, workDaysPerYear });
+      bmhpBreakdown.push({
+        ...item,
+        ...calcItem,
+      });
+      if (bmhpConfig.enabled && isEnabled) {
+        bmhpPerSample += calcItem.perSampleCost;
+      }
+    });
   }
 
   const finalCostPerSample = bmhpConfig?.enabled
@@ -153,6 +215,7 @@ export function calculateSampleCost({
     repeatAdjustmentPerSample,
     costWithoutBmhp,
     bmhpPerSample,
+    bmhpBreakdown,
     finalCostPerSample,
     reagentBreakdown,
   };
