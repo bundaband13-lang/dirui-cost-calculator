@@ -3,6 +3,7 @@ import { db } from "../firebase";
 
 const CACHE_KEY = "dirui_ivd_catalog_cache_v1";
 const MASTER_PROFILES_DOC_REF = () => doc(db, "ruang_dirui_master", "reagents_by_mode");
+const MASTER_QC_DOC_REF = () => doc(db, "ruang_dirui_master", "qc_config");
 
 export function loadLocalState(key, fallbackValue) {
   try {
@@ -31,6 +32,10 @@ function readRawCache() {
         typeModels: [],
         reagentCatalog: [],
         masterByInstMode: {},
+        masterQc: {
+          defaultQc: null,
+          byProfile: {},
+        },
       };
     }
     const parsed = JSON.parse(raw);
@@ -43,6 +48,19 @@ function readRawCache() {
         parsed.masterByInstMode && typeof parsed.masterByInstMode === "object"
           ? parsed.masterByInstMode
           : {},
+      masterQc:
+        parsed.masterQc && typeof parsed.masterQc === "object"
+          ? {
+              defaultQc: parsed.masterQc.defaultQc || null,
+              byProfile:
+                parsed.masterQc.byProfile && typeof parsed.masterQc.byProfile === "object"
+                  ? parsed.masterQc.byProfile
+                  : {},
+            }
+          : {
+              defaultQc: null,
+              byProfile: {},
+            },
     };
   } catch {
     return {
@@ -51,6 +69,10 @@ function readRawCache() {
       typeModels: [],
       reagentCatalog: [],
       masterByInstMode: {},
+      masterQc: {
+        defaultQc: null,
+        byProfile: {},
+      },
     };
   }
 }
@@ -206,6 +228,16 @@ export function loadCachedMasterByInstMode() {
   return parsed.masterByInstMode || {};
 }
 
+export function loadCachedMasterQc() {
+  const parsed = readRawCache();
+  return (
+    parsed.masterQc || {
+      defaultQc: null,
+      byProfile: {},
+    }
+  );
+}
+
 export async function syncPresetsFromFirebase(initialPresets) {
   const [instSnap, reagSnap, typeSnap, catSnap] = await Promise.all([
     getDocs(collection(db, "dirui_instruments")),
@@ -333,6 +365,60 @@ export function subscribeMasterProfilesFromFirebase(onUpdate) {
 
       if (typeof onUpdate === "function") {
         onUpdate(remoteMaster);
+      }
+    },
+    () => {
+      // Tetap memakai cache lokal jika koneksi terputus
+    }
+  );
+}
+
+export async function saveMasterQcToFirebase(masterQcData) {
+  if (!masterQcData || typeof masterQcData !== "object") return;
+  const normalizedMasterQc = {
+    defaultQc: masterQcData.defaultQc || null,
+    byProfile:
+      masterQcData.byProfile && typeof masterQcData.byProfile === "object"
+        ? masterQcData.byProfile
+        : {},
+  };
+
+  const cache = readRawCache();
+  writeRawCache({
+    ...cache,
+    masterQc: normalizedMasterQc,
+  });
+
+  await setDoc(
+    MASTER_QC_DOC_REF(),
+    {
+      ...normalizedMasterQc,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+}
+
+export function subscribeMasterQcFromFirebase(onUpdate) {
+  return onSnapshot(
+    MASTER_QC_DOC_REF(),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() || {};
+      const remoteMasterQc = {
+        defaultQc: data.defaultQc || null,
+        byProfile:
+          data.byProfile && typeof data.byProfile === "object" ? data.byProfile : {},
+      };
+
+      const cache = readRawCache();
+      writeRawCache({
+        ...cache,
+        masterQc: remoteMasterQc,
+      });
+
+      if (typeof onUpdate === "function") {
+        onUpdate(remoteMasterQc);
       }
     },
     () => {
