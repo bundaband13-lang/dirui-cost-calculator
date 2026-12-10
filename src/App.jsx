@@ -35,6 +35,7 @@ const ADMIN_PIN = "123456"; // Ganti dengan PIN rahasia Admin Master Ruang Dirui
 
 const DEFAULT_FALLBACK_QC = {
   activeGroup: "standard",
+  activeGroups: ["standard"],
   levelsActive: 2,
   runsPerDay: 1,
   levels: INITIAL_PRESETS.defaultQcLevels,
@@ -108,21 +109,50 @@ function resolveQcForTypeModel(baseQc, typeModelId) {
   const safeBase = baseQc || DEFAULT_FALLBACK_QC;
   const typePreset = INITIAL_PRESETS.qcProfilesByType?.[typeModelId];
 
+  const baseGroups =
+    safeBase?.groups && typeof safeBase.groups === "object" ? safeBase.groups : {};
+
   if (!typePreset?.groups) {
+    const fallbackGroups =
+      Object.keys(baseGroups).length > 0
+        ? baseGroups
+        : {
+            standard: {
+              label: "Standard QC",
+              levelsActive: Number(safeBase.levelsActive ?? 2),
+              runsPerDay: Number(safeBase.runsPerDay ?? 1),
+              levels:
+                Array.isArray(safeBase.levels) && safeBase.levels.length > 0
+                  ? safeBase.levels.map((lvl) => ({ ...lvl }))
+                  : DEFAULT_FALLBACK_QC.levels,
+            },
+          };
+
+    const activeGroups = Array.isArray(safeBase.activeGroups)
+      ? safeBase.activeGroups.filter((k) => Boolean(fallbackGroups[k]))
+      : [safeBase.activeGroup || Object.keys(fallbackGroups)[0]];
+
+    const primaryKey = activeGroups[0] || Object.keys(fallbackGroups)[0];
+    const primaryGrp = fallbackGroups[primaryKey] || {};
+
     return {
       ...DEFAULT_FALLBACK_QC,
       ...safeBase,
-      levelsActive: Number(safeBase.levelsActive ?? 2),
-      runsPerDay: Number(safeBase.runsPerDay ?? 1),
-      levels: Array.isArray(safeBase.levels) && safeBase.levels.length > 0
-        ? safeBase.levels
-        : DEFAULT_FALLBACK_QC.levels,
+      groups: fallbackGroups,
+      activeGroups,
+      activeGroup: primaryKey,
+      levelsActive: Number(primaryGrp.levelsActive ?? safeBase.levelsActive ?? 2),
+      runsPerDay: Number(primaryGrp.runsPerDay ?? safeBase.runsPerDay ?? 1),
+      levels:
+        Array.isArray(primaryGrp.levels) && primaryGrp.levels.length > 0
+          ? primaryGrp.levels
+          : DEFAULT_FALLBACK_QC.levels,
     };
   }
 
   const mergedGroups = Object.fromEntries(
     Object.entries(typePreset.groups).map(([key, grp]) => {
-      const savedGrp = safeBase?.groups?.[key] || {};
+      const savedGrp = baseGroups[key] || {};
       return [
         key,
         {
@@ -140,20 +170,40 @@ function resolveQcForTypeModel(baseQc, typeModelId) {
     })
   );
 
-  const activeGroupKey = mergedGroups[safeBase?.activeGroup]
-    ? safeBase.activeGroup
-    : typePreset.activeGroup;
-  const activeGroup = mergedGroups[activeGroupKey];
+  Object.entries(baseGroups).forEach(([key, savedGrp]) => {
+    if (!mergedGroups[key] && savedGrp) {
+      mergedGroups[key] = {
+        ...savedGrp,
+        label: savedGrp.label || key,
+        levelsActive: Number(savedGrp.levelsActive ?? 2),
+        runsPerDay: Number(savedGrp.runsPerDay ?? 1),
+        levels:
+          Array.isArray(savedGrp.levels) && savedGrp.levels.length > 0
+            ? savedGrp.levels.map((lvl) => ({ ...lvl }))
+            : DEFAULT_FALLBACK_QC.levels,
+      };
+    }
+  });
+
+  const activeGroups = Array.isArray(safeBase.activeGroups)
+    ? safeBase.activeGroups.filter((k) => Boolean(mergedGroups[k]))
+    : mergedGroups[safeBase.activeGroup]
+    ? [safeBase.activeGroup]
+    : [typePreset.activeGroup];
+
+  const primaryKey = activeGroups[0] || typePreset.activeGroup;
+  const primaryGrp = mergedGroups[primaryKey] || {};
 
   return {
     ...safeBase,
-    activeGroup: activeGroupKey,
+    activeGroups,
+    activeGroup: primaryKey,
     groups: mergedGroups,
-    levelsActive: Number(activeGroup?.levelsActive ?? safeBase.levelsActive ?? 2),
-    runsPerDay: Number(activeGroup?.runsPerDay ?? safeBase.runsPerDay ?? 1),
+    levelsActive: Number(primaryGrp.levelsActive ?? safeBase.levelsActive ?? 2),
+    runsPerDay: Number(primaryGrp.runsPerDay ?? safeBase.runsPerDay ?? 1),
     levels:
-      Array.isArray(activeGroup?.levels) && activeGroup.levels.length > 0
-        ? activeGroup.levels
+      Array.isArray(primaryGrp.levels) && primaryGrp.levels.length > 0
+        ? primaryGrp.levels
         : DEFAULT_FALLBACK_QC.levels,
   };
 }
