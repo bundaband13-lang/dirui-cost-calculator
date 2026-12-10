@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { RotateCcw, Layers, Download, ShieldCheck, UserCheck, Lock, X } from "lucide-react";
 import { INITIAL_PRESETS } from "./engine/presetsDirui";
 import { calculateSampleCost } from "./engine/costCalculator";
@@ -6,10 +6,13 @@ import { DEFAULT_PATIENT_MULTIPLES, projectStockNeeds, simulateVolumeMultiples }
 import {
   loadCachedPresets,
   loadCachedMasterByInstMode,
+  loadCachedMasterQc,
   syncPresetsFromFirebase,
   subscribeInstrumentsFromFirebase,
   saveMasterProfilesToFirebase,
   subscribeMasterProfilesFromFirebase,
+  saveMasterQcToFirebase,
+  subscribeMasterQcFromFirebase,
   loadLocalState,
   saveLocalState,
   saveInstrumentToFirebase,
@@ -27,8 +30,14 @@ import {
   VolumeSimulationSection,
 } from "./components/SimulationAndStockTabs";
 
-const CREATOR_CREDIT = "Created by Aziz Subarkah • Service Engineer Dirui";
+const CREATOR_CREDIT = "Created by Aziz Subarkah • Service Manager Dirui";
 const ADMIN_PIN = "123456"; // Ganti dengan PIN rahasia Admin Master Ruang Dirui Anda
+
+const DEFAULT_FALLBACK_QC = {
+  levelsActive: 2,
+  runsPerDay: 1,
+  levels: INITIAL_PRESETS.defaultQcLevels,
+};
 
 function calcWorkDaysPerYear(workDaysPerWeek) {
   const days = Math.min(7, Math.max(1, Number(workDaysPerWeek) || 7));
@@ -144,6 +153,28 @@ export default function App() {
     loadLocalState("ruang_dirui_user_overrides_by_inst_mode_v1", {})
   );
 
+  const [masterQc, setMasterQc] = useState(() => {
+    const cachedQc = loadCachedMasterQc();
+    const localSavedQc = loadLocalState("ruang_dirui_master_qc_v1", null);
+    return {
+      defaultQc: cachedQc?.defaultQc || localSavedQc?.defaultQc || DEFAULT_FALLBACK_QC,
+      byProfile: {
+        ...(localSavedQc?.byProfile || {}),
+        ...(cachedQc?.byProfile || {}),
+      },
+      updatedAt: cachedQc?.updatedAt || localSavedQc?.updatedAt || "",
+    };
+  });
+
+  const masterQcUpdatedAtRef = useRef(masterQc?.updatedAt || "");
+  useEffect(() => {
+    masterQcUpdatedAtRef.current = masterQc?.updatedAt || "";
+  }, [masterQc?.updatedAt]);
+
+  const [userQcOverrideByProfile, setUserQcOverrideByProfile] = useState(() =>
+    loadLocalState("ruang_dirui_user_qc_override_v1", {})
+  );
+
   useEffect(() => {
     let isMounted = true;
 
@@ -179,6 +210,25 @@ export default function App() {
       setUserOverridesByInstMode({});
     });
 
+    const unsubscribeMasterQc = subscribeMasterQcFromFirebase((remoteMasterQc) => {
+      if (!isMounted || !remoteMasterQc) return;
+      const remoteUpdatedAt = Date.parse(remoteMasterQc.updatedAt || 0) || 0;
+      const prevUpdatedAt = Date.parse(masterQcUpdatedAtRef.current || 0) || 0;
+
+      setMasterQc((prev) => ({
+        defaultQc: remoteMasterQc.defaultQc || prev.defaultQc || DEFAULT_FALLBACK_QC,
+        byProfile: {
+          ...(prev.byProfile || {}),
+          ...(remoteMasterQc.byProfile || {}),
+        },
+        updatedAt: remoteMasterQc.updatedAt || prev.updatedAt || "",
+      }));
+
+      if (remoteUpdatedAt >= prevUpdatedAt) {
+        setUserQcOverrideByProfile({});
+      }
+    });
+
     return () => {
       isMounted = false;
       if (typeof unsubscribeInstruments === "function") {
@@ -186,6 +236,9 @@ export default function App() {
       }
       if (typeof unsubscribeMaster === "function") {
         unsubscribeMaster();
+      }
+      if (typeof unsubscribeMasterQc === "function") {
+        unsubscribeMasterQc();
       }
     };
   }, []);
@@ -216,6 +269,18 @@ export default function App() {
     }
     return masterReagentsForMode;
   }, [roleMode, masterReagentsForMode, userOverridesByInstMode, currentProfileKey]);
+
+  const activeQcConfig = useMemo(() => {
+    const baseQc =
+      masterQc?.byProfile?.[currentProfileKey] ||
+      masterQc?.defaultQc ||
+      DEFAULT_FALLBACK_QC;
+
+    if (roleMode === "admin") {
+      return baseQc;
+    }
+    return userQcOverrideByProfile[currentProfileKey] || baseQc;
+  }, [masterQc, currentProfileKey, roleMode, userQcOverrideByProfile]);
 
   const normalizedReagentsForCalc = useMemo(
     () => normalizeReagentsForEngine(currentReagents),
@@ -248,13 +313,45 @@ export default function App() {
     });
   };
 
-  const [qcConfig, setQcConfig] = useState(() =>
-    loadLocalState("qcConfig", {
-      levelsActive: 2,
-      runsPerDay: 1,
-      levels: INITIAL_PRESETS.defaultQcLevels,
-    })
-  );
+  const handleChangeQcConfig = (updater) => {
+    const rawNext = typeof updater === "function" ? updater(activeQcConfig) : updater;
+    const nextQc = {
+      ...rawNext,
+      levelsActive: Number(rawNext?.levelsActive ?? 0),
+      runsPerDay: Number(rawNext?.runsPerDay ?? 0),
+      levels: Array.isArray(rawNext?.levels)
+        ? rawNext.levels.map((lvl) => ({ ...lvl }))
+        : [],
+    };
+
+    if (roleMode === "admin") {
+      const nowIso = new Date().toISOString();
+      const updatedMasterQc = {
+        defaultQc: nextQc,
+        byProfile: {
+          ...(masterQc?.byProfile || {}),
+          [currentProfileKey]: nextQc,
+        },
+        updatedAt: nowIso,
+      };
+      masterQcUpdatedAtRef.current = nowIso;
+      setMasterQc(updatedMasterQc);
+      saveMasterQcToFirebase(updatedMasterQc).catch((err) => {
+        console.error("Gagal simpan Master QC ke Firebase:", err);
+      });
+
+      setUserQcOverrideByProfile((prev) => {
+        const copy = { ...prev };
+        delete copy[currentProfileKey];
+        return copy;
+      });
+    } else {
+      setUserQcOverrideByProfile((prev) => ({
+        ...prev,
+        [currentProfileKey]: nextQc,
+      }));
+    }
+  };
 
   const [cycleConfig, setCycleConfig] = useState(() =>
     loadLocalState("cycleConfig", {
@@ -298,8 +395,12 @@ export default function App() {
     () => saveLocalState("ruang_dirui_user_overrides_by_inst_mode_v1", userOverridesByInstMode),
     [userOverridesByInstMode]
   );
+  useEffect(() => saveLocalState("ruang_dirui_master_qc_v1", masterQc), [masterQc]);
+  useEffect(
+    () => saveLocalState("ruang_dirui_user_qc_override_v1", userQcOverrideByProfile),
+    [userQcOverrideByProfile]
+  );
   useEffect(() => saveLocalState("volumeConfig", volumeConfig), [volumeConfig]);
-  useEffect(() => saveLocalState("qcConfig", qcConfig), [qcConfig]);
   useEffect(() => saveLocalState("cycleConfig", cycleConfig), [cycleConfig]);
   useEffect(() => saveLocalState("bmhpConfig", bmhpConfig), [bmhpConfig]);
   useEffect(() => saveLocalState("competitorName", competitorName), [competitorName]);
@@ -333,12 +434,12 @@ export default function App() {
     () =>
       calculateSampleCost({
         reagents: normalizedReagentsForCalc,
-        qcConfig,
+        qcConfig: activeQcConfig,
         cycleConfig: { ...cycleConfig, repeatRatePct: cycleConfig.repeatRatePct },
         bmhpConfig,
         volumeConfig,
       }),
-    [normalizedReagentsForCalc, qcConfig, cycleConfig, bmhpConfig, volumeConfig]
+    [normalizedReagentsForCalc, activeQcConfig, cycleConfig, bmhpConfig, volumeConfig]
   );
 
   const simulationRows = useMemo(
@@ -346,26 +447,26 @@ export default function App() {
       simulateVolumeMultiples(
         {
           reagents: normalizedReagentsForCalc,
-          qcConfig,
+          qcConfig: activeQcConfig,
           cycleConfig,
           bmhpConfig,
           volumeConfig,
         },
         [...DEFAULT_PATIENT_MULTIPLES, customMultiple]
       ),
-    [normalizedReagentsForCalc, qcConfig, cycleConfig, bmhpConfig, volumeConfig, customMultiple]
+    [normalizedReagentsForCalc, activeQcConfig, cycleConfig, bmhpConfig, volumeConfig, customMultiple]
   );
 
   const stockProjection = useMemo(
     () =>
       projectStockNeeds({
         reagents: normalizedReagentsForCalc,
-        qcConfig,
+        qcConfig: activeQcConfig,
         cycleConfig,
         bmhpConfig,
         volumeConfig,
       }),
-    [normalizedReagentsForCalc, qcConfig, cycleConfig, bmhpConfig, volumeConfig]
+    [normalizedReagentsForCalc, activeQcConfig, cycleConfig, bmhpConfig, volumeConfig]
   );
 
   const handleAddTypeModel = (name) => {
@@ -510,6 +611,11 @@ export default function App() {
       delete copy[currentProfileKey];
       return copy;
     });
+    setUserQcOverrideByProfile((prev) => {
+      const copy = { ...prev };
+      delete copy[currentProfileKey];
+      return copy;
+    });
   };
 
   const handleToggleBmhpItem = (itemId) => {
@@ -557,16 +663,27 @@ export default function App() {
 
   const handleResetAll = () => {
     const catalogCacheRaw = window.localStorage.getItem("dirui_ivd_catalog_cache_v1");
+    const masterQcRaw = window.localStorage.getItem("dirui_calc_ruang_dirui_master_qc_v1");
 
     window.localStorage.clear();
 
     if (catalogCacheRaw) {
       window.localStorage.setItem("dirui_ivd_catalog_cache_v1", catalogCacheRaw);
     }
+    if (masterQcRaw) {
+      window.localStorage.setItem("dirui_calc_ruang_dirui_master_qc_v1", masterQcRaw);
+    }
 
     const baseCatalog = loadCachedPresets(INITIAL_PRESETS);
+    const cachedQc = loadCachedMasterQc();
     setPresets(baseCatalog);
     setUserOverridesByInstMode({});
+    setUserQcOverrideByProfile({});
+    setMasterQc({
+      defaultQc: cachedQc?.defaultQc || DEFAULT_FALLBACK_QC,
+      byProfile: cachedQc?.byProfile || {},
+      updatedAt: cachedQc?.updatedAt || "",
+    });
 
     setSelectedTypeModelId(baseCatalog.typeModels?.[0]?.id || INITIAL_PRESETS.typeModels[0].id);
     setSelectedInstrumentId(baseCatalog.instruments?.[0]?.id || "");
@@ -576,12 +693,6 @@ export default function App() {
       samplesPerDay: 50,
       workDaysPerWeek: 7,
       workDaysPerYear: 365,
-    });
-
-    setQcConfig({
-      levelsActive: 2,
-      runsPerDay: 1,
-      levels: INITIAL_PRESETS.defaultQcLevels,
     });
 
     setCycleConfig({
@@ -624,7 +735,7 @@ export default function App() {
           typeModelName: activeTypeModelName,
           instrumentName: activeInstrument?.name || "-",
           mode: selectedMode,
-          serviceManager: "Aziz Subarkah (Service Engineer - Dirui)",
+          serviceManager: "Aziz Subarkah (Service Manager - Dirui)",
         },
         volumeConfig: {
           ...volumeConfig,
@@ -652,7 +763,9 @@ export default function App() {
     { id: "competitor", label: "Komparasi Kompetitor" },
   ];
 
-  const hasUserOverrideInMode = Boolean(userOverridesByInstMode[currentProfileKey]);
+  const hasUserOverrideInMode = Boolean(
+    userOverridesByInstMode[currentProfileKey] || userQcOverrideByProfile[currentProfileKey]
+  );
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-red-50/70 via-rose-50/30 to-slate-50 text-slate-900">
@@ -820,7 +933,7 @@ export default function App() {
               }`}
             >
               {roleMode === "admin"
-                ? "MODE ADMIN MASTER (Setting Awal Tersinkron ke Katalog & Semua User)"
+                ? "MODE ADMIN MASTER (Setting Awal Reagen & QC Tersinkron ke Semua User)"
                 : "MODE USER (Cukup Ubah Harga, Total Pasien & Mode)"}
             </span>
             <span className="text-slate-600">
@@ -899,8 +1012,8 @@ export default function App() {
             onAddReagentRow={handleAddReagentRow}
             onUpdateReagentRow={handleUpdateReagentRow}
             onRemoveReagentRow={handleRemoveReagentRow}
-            qcConfig={qcConfig}
-            onChangeQcConfig={setQcConfig}
+            qcConfig={activeQcConfig}
+            onChangeQcConfig={handleChangeQcConfig}
             cycleConfig={cycleConfig}
             onChangeCycleConfig={setCycleConfig}
             isAdminMaster={roleMode === "admin"}
