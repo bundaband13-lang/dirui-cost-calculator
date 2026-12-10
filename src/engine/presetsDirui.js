@@ -6,6 +6,36 @@ export const INITIAL_PRESETS = {
   ],
   instruments: [
     {
+      id: "bf_7200",
+      typeModelId: "hematology",
+      name: "BF-7200",
+      modes: ["CBC+DIFF", "CBC+DIFF+RET", "Body Fluid"],
+      reagents: [
+        {
+          id: "r_diluent",
+          name: "Diluent",
+          packSize: 20,
+          unit: "L",
+          packPrice: 1200000,
+          yieldPct: 95,
+          startupVol: 30,
+          shutdownVol: 15,
+          perSampleVol: 20,
+        },
+        {
+          id: "r_lyse",
+          name: "Lyse",
+          packSize: 1000,
+          unit: "mL",
+          packPrice: 950000,
+          yieldPct: 92,
+          startupVol: 3,
+          shutdownVol: 2,
+          perSampleVol: 1.5,
+        },
+      ],
+    },
+    {
       id: "bf_6900",
       typeModelId: "hematology",
       name: "BF-6900",
@@ -55,11 +85,52 @@ export const INITIAL_PRESETS = {
       ],
     },
     {
+      id: "fus_3000p",
+      typeModelId: "urinalysis",
+      name: "FUS-3000P",
+      modes: ["Dry Chemistry + FE", "Urinalysis + Sediment"],
+      reagents: [
+        {
+          id: "r_urine_strip",
+          name: "Urine Test Strip",
+          packSize: 100,
+          unit: "test",
+          packPrice: 350000,
+          yieldPct: 98,
+          startupVol: 0,
+          shutdownVol: 0,
+          perSampleVol: 1,
+        },
+        {
+          id: "r_sheath",
+          name: "Sheath Fluid",
+          packSize: 4,
+          unit: "L",
+          packPrice: 850000,
+          yieldPct: 95,
+          startupVol: 20,
+          shutdownVol: 10,
+          perSampleVol: 5,
+        },
+      ],
+    },
+    {
       id: "fus_2000",
       typeModelId: "urinalysis",
       name: "FUS-2000",
       modes: ["Urinalysis + Sediment"],
       reagents: [
+        {
+          id: "r_urine_strip",
+          name: "Urine Test Strip",
+          packSize: 100,
+          unit: "test",
+          packPrice: 350000,
+          yieldPct: 98,
+          startupVol: 0,
+          shutdownVol: 0,
+          perSampleVol: 1,
+        },
         {
           id: "r_sheath",
           name: "Sheath Fluid",
@@ -75,6 +146,7 @@ export const INITIAL_PRESETS = {
     },
   ],
   reagentCatalog: [
+    "Urine Test Strip",
     "Diluent",
     "Lyse",
     "Cleaner / Rinse",
@@ -88,18 +160,74 @@ export const INITIAL_PRESETS = {
     { id: "qc2", name: "QC Level 2 (Normal)", packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
     { id: "qc3", name: "QC Level 3 (High)", packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
   ],
-  bmhpCatalog: [
-    {
-      id: "bmhp_strip",
-      name: "Urine Test Strip",
-      enabled: true,
-      allocationMode: "per_sample",
-      qtyPerSample: 1,
-      packSize: 100,
-      unit: "test",
-      packPrice: 350000,
-      yieldPct: 100,
+  qcProfilesByType: {
+    urinalysis: {
+      activeGroup: "dry_chemistry",
+      groups: {
+        dry_chemistry: {
+          label: "Dry Chemistry (Strip)",
+          levelsActive: 2,
+          runsPerDay: 1,
+          levels: [
+            { id: "dc1", name: "Dry Chem Level 1 (Low)", packPrice: 450000, packSize: 10, aspirateVol: 0.2 },
+            { id: "dc2", name: "Dry Chem Level 2 (High)", packPrice: 450000, packSize: 10, aspirateVol: 0.2 },
+            { id: "dc3", name: "Dry Chem Level 3 (Extra)", packPrice: 450000, packSize: 10, aspirateVol: 0.2 },
+          ],
+        },
+        fe: {
+          label: "FE (Formed Elements)",
+          levelsActive: 2,
+          runsPerDay: 1,
+          levels: [
+            { id: "fe1", name: "FE Level 1 (Low)", packPrice: 500000, packSize: 5, aspirateVol: 0.15 },
+            { id: "fe2", name: "FE Level 2 (High)", packPrice: 500000, packSize: 5, aspirateVol: 0.15 },
+            { id: "fe3", name: "FE Level 3 (Extra)", packPrice: 500000, packSize: 5, aspirateVol: 0.15 },
+          ],
+        },
+      },
     },
+    hematology: {
+      activeGroup: "fluorescent",
+      groups: {
+        fluorescent: {
+          label: "QC Fluorescent",
+          levelsActive: 3,
+          runsPerDay: 1,
+          levels: [
+            { id: "fl1", name: "Fluorescent Level 1 (Low)", packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
+            { id: "fl2", name: "Fluorescent Level 2 (Normal)", packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
+            { id: "fl3", name: "Fluorescent Level 3 (High)", packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
+          ],
+        },
+        body_fluid: {
+          label: "QC Body Fluid",
+          levelsActive: 2,
+          runsPerDay: 1,
+          levels: [
+            { id: "bf1", name: "Body Fluid Level 1 (Low)", packPrice: 500000, packSize: 2, aspirateVol: 0.1 },
+            { id: "bf2", name: "Body Fluid Level 2 (High)", packPrice: 500000, packSize: 2, aspirateVol: 0.1 },
+            { id: "bf3", name: "Body Fluid Level 3 (Extra)", packPrice: 500000, packSize: 2, aspirateVol: 0.1 },
+          ],
+        },
+      },
+    },
+    chemistry: {
+      activeGroup: "standard",
+      groups: {
+        standard: {
+          label: "Standard QC (Chemistry)",
+          levelsActive: 2,
+          runsPerDay: 1,
+          levels: [
+            { id: "qc1", name: "QC Level 1 (Low)", packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
+            { id: "qc2", name: "QC Level 2 (Normal)", packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
+            { id: "qc3", name: "QC Level 3 (High)", packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
+          ],
+        },
+      },
+    },
+  },
+  bmhpCatalog: [
     {
       id: "bmhp_cuvette",
       name: "Reaction Cuvette",
