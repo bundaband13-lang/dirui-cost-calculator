@@ -34,9 +34,11 @@ const CREATOR_CREDIT = "Created by Aziz Subarkah • Service Manager Dirui";
 const ADMIN_PIN = "123456"; // Ganti dengan PIN rahasia Admin Master Ruang Dirui Anda
 
 const DEFAULT_FALLBACK_QC = {
+  activeGroup: "standard",
   levelsActive: 2,
   runsPerDay: 1,
   levels: INITIAL_PRESETS.defaultQcLevels,
+  groups: {},
 };
 
 function calcWorkDaysPerYear(workDaysPerWeek) {
@@ -100,6 +102,60 @@ function buildMasterMapFromInstruments(instruments = [], existingMap = {}) {
     });
   });
   return next;
+}
+
+function resolveQcForTypeModel(baseQc, typeModelId) {
+  const safeBase = baseQc || DEFAULT_FALLBACK_QC;
+  const typePreset = INITIAL_PRESETS.qcProfilesByType?.[typeModelId];
+
+  if (!typePreset?.groups) {
+    return {
+      ...DEFAULT_FALLBACK_QC,
+      ...safeBase,
+      levelsActive: Number(safeBase.levelsActive ?? 2),
+      runsPerDay: Number(safeBase.runsPerDay ?? 1),
+      levels: Array.isArray(safeBase.levels) && safeBase.levels.length > 0
+        ? safeBase.levels
+        : DEFAULT_FALLBACK_QC.levels,
+    };
+  }
+
+  const mergedGroups = Object.fromEntries(
+    Object.entries(typePreset.groups).map(([key, grp]) => {
+      const savedGrp = safeBase?.groups?.[key] || {};
+      return [
+        key,
+        {
+          ...grp,
+          ...savedGrp,
+          label: savedGrp.label || grp.label || key,
+          levelsActive: Number(savedGrp.levelsActive ?? grp.levelsActive ?? 2),
+          runsPerDay: Number(savedGrp.runsPerDay ?? grp.runsPerDay ?? 1),
+          levels:
+            Array.isArray(savedGrp.levels) && savedGrp.levels.length > 0
+              ? savedGrp.levels.map((lvl) => ({ ...lvl }))
+              : (grp.levels || []).map((lvl) => ({ ...lvl })),
+        },
+      ];
+    })
+  );
+
+  const activeGroupKey = mergedGroups[safeBase?.activeGroup]
+    ? safeBase.activeGroup
+    : typePreset.activeGroup;
+  const activeGroup = mergedGroups[activeGroupKey];
+
+  return {
+    ...safeBase,
+    activeGroup: activeGroupKey,
+    groups: mergedGroups,
+    levelsActive: Number(activeGroup?.levelsActive ?? safeBase.levelsActive ?? 2),
+    runsPerDay: Number(activeGroup?.runsPerDay ?? safeBase.runsPerDay ?? 1),
+    levels:
+      Array.isArray(activeGroup?.levels) && activeGroup.levels.length > 0
+        ? activeGroup.levels
+        : DEFAULT_FALLBACK_QC.levels,
+  };
 }
 
 export default function App() {
@@ -276,11 +332,15 @@ export default function App() {
       masterQc?.defaultQc ||
       DEFAULT_FALLBACK_QC;
 
+    const resolvedBase = resolveQcForTypeModel(baseQc, selectedTypeModelId);
+
     if (roleMode === "admin") {
-      return baseQc;
+      return resolvedBase;
     }
-    return userQcOverrideByProfile[currentProfileKey] || baseQc;
-  }, [masterQc, currentProfileKey, roleMode, userQcOverrideByProfile]);
+    const userOverride = userQcOverrideByProfile[currentProfileKey];
+    if (!userOverride) return resolvedBase;
+    return resolveQcForTypeModel(userOverride, selectedTypeModelId);
+  }, [masterQc, currentProfileKey, selectedTypeModelId, roleMode, userQcOverrideByProfile]);
 
   const normalizedReagentsForCalc = useMemo(
     () => normalizeReagentsForEngine(currentReagents),
@@ -315,12 +375,13 @@ export default function App() {
 
   const handleChangeQcConfig = (updater) => {
     const rawNext = typeof updater === "function" ? updater(activeQcConfig) : updater;
+    const resolvedNext = resolveQcForTypeModel(rawNext, selectedTypeModelId);
     const nextQc = {
-      ...rawNext,
-      levelsActive: Number(rawNext?.levelsActive ?? 0),
-      runsPerDay: Number(rawNext?.runsPerDay ?? 0),
-      levels: Array.isArray(rawNext?.levels)
-        ? rawNext.levels.map((lvl) => ({ ...lvl }))
+      ...resolvedNext,
+      levelsActive: Number(resolvedNext?.levelsActive ?? 0),
+      runsPerDay: Number(resolvedNext?.runsPerDay ?? 0),
+      levels: Array.isArray(resolvedNext?.levels)
+        ? resolvedNext.levels.map((lvl) => ({ ...lvl }))
         : [],
     };
 
