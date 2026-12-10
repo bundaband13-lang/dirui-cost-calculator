@@ -35,6 +35,24 @@ function classifyReagentCategory(name = "") {
   return "chemistry";
 }
 
+function toGroupKey(label = "") {
+  return (
+    String(label || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "") || `qc_custom_${Date.now()}`
+  );
+}
+
+function buildDefaultLevelsForGroup(label = "QC") {
+  return [
+    { id: `${toGroupKey(label)}_l1`, name: `${label} Level 1 (Low)`, packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
+    { id: `${toGroupKey(label)}_l2`, name: `${label} Level 2 (Normal)`, packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
+    { id: `${toGroupKey(label)}_l3`, name: `${label} Level 3 (High)`, packPrice: 450000, packSize: 3, aspirateVol: 0.1 },
+  ];
+}
+
 function ReagentSearchCombobox({
   value,
   options,
@@ -278,6 +296,7 @@ export default function ReagentAndCycleTab({
   onChangeCycleConfig,
 }) {
   const [newCatalogName, setNewCatalogName] = useState("");
+  const [newQcTypeName, setNewQcTypeName] = useState("");
 
   const handleAddCatalog = (e) => {
     e.preventDefault();
@@ -291,66 +310,166 @@ export default function ReagentAndCycleTab({
     onUpdateReagentRow(rowId, "name", cleanName);
   };
 
-  const availableGroups = useMemo(() => {
-    const grpMap = qcConfig?.groups || {};
-    return Object.entries(grpMap).map(([key, cfg]) => ({
-      key,
-      label: cfg?.label || key,
-    }));
-  }, [qcConfig?.groups]);
-
-  const activeGroupKey = qcConfig?.activeGroup || availableGroups[0]?.key || "standard";
-
-  const handleSelectQcGroup = (nextGroupKey) => {
-    const targetGroup = qcConfig?.groups?.[nextGroupKey];
-    if (!targetGroup) {
-      onChangeQcConfig({ ...qcConfig, activeGroup: nextGroupKey });
-      return;
+  const groupsMap = useMemo(() => {
+    if (qcConfig?.groups && Object.keys(qcConfig.groups).length > 0) {
+      return qcConfig.groups;
     }
+    return {
+      standard: {
+        label: "Standard QC",
+        levelsActive: Number(qcConfig?.levelsActive ?? 2),
+        runsPerDay: Number(qcConfig?.runsPerDay ?? 1),
+        levels:
+          Array.isArray(qcConfig?.levels) && qcConfig.levels.length > 0
+            ? qcConfig.levels
+            : buildDefaultLevelsForGroup("QC"),
+      },
+    };
+  }, [qcConfig]);
+
+  const groupEntries = useMemo(() => Object.entries(groupsMap), [groupsMap]);
+
+  const checkedGroupKeys = useMemo(() => {
+    if (Array.isArray(qcConfig?.activeGroups)) {
+      return qcConfig.activeGroups.filter((k) => Boolean(groupsMap[k]));
+    }
+    const fallbackKey = qcConfig?.activeGroup || groupEntries[0]?.[0];
+    return fallbackKey ? [fallbackKey] : [];
+  }, [qcConfig?.activeGroups, qcConfig?.activeGroup, groupsMap, groupEntries]);
+
+  const handleToggleQcGroupCheckbox = (groupKey) => {
+    const isChecked = checkedGroupKeys.includes(groupKey);
+    const nextChecked = isChecked
+      ? checkedGroupKeys.filter((k) => k !== groupKey)
+      : [...checkedGroupKeys, groupKey];
+
+    const firstChecked = nextChecked[0] || qcConfig?.activeGroup || groupKey;
+    const primaryGroup = groupsMap[firstChecked] || {};
 
     onChangeQcConfig({
       ...qcConfig,
-      activeGroup: nextGroupKey,
-      levelsActive: Number(targetGroup.levelsActive ?? qcConfig.levelsActive ?? 2),
-      runsPerDay: Number(targetGroup.runsPerDay ?? qcConfig.runsPerDay ?? 1),
-      levels: Array.isArray(targetGroup.levels)
-        ? targetGroup.levels.map((lvl) => ({ ...lvl }))
-        : qcConfig.levels || [],
-      groups: {
-        ...(qcConfig.groups || {}),
-        [nextGroupKey]: {
-          ...targetGroup,
-          levelsActive: Number(targetGroup.levelsActive ?? qcConfig.levelsActive ?? 2),
-          runsPerDay: Number(targetGroup.runsPerDay ?? qcConfig.runsPerDay ?? 1),
-          levels: Array.isArray(targetGroup.levels)
-            ? targetGroup.levels.map((lvl) => ({ ...lvl }))
-            : qcConfig.levels || [],
-        },
-      },
+      activeGroups: nextChecked,
+      activeGroup: firstChecked,
+      levelsActive: Number(primaryGroup.levelsActive ?? qcConfig?.levelsActive ?? 2),
+      runsPerDay: Number(primaryGroup.runsPerDay ?? qcConfig?.runsPerDay ?? 1),
+      levels: Array.isArray(primaryGroup.levels)
+        ? primaryGroup.levels.map((lvl) => ({ ...lvl }))
+        : qcConfig?.levels || [],
+      groups: groupsMap,
     });
   };
 
-  const commitQcMutation = (patchFn) => {
-    const patched = patchFn(qcConfig);
-    const grpKey = patched?.activeGroup || activeGroupKey;
-    const nextGroups = patched?.groups
-      ? {
-          ...patched.groups,
-          [grpKey]: {
-            ...(patched.groups[grpKey] || {}),
-            label: patched.groups[grpKey]?.label || grpKey,
-            levelsActive: Number(patched.levelsActive ?? 0),
-            runsPerDay: Number(patched.runsPerDay ?? 0),
-            levels: Array.isArray(patched.levels)
-              ? patched.levels.map((lvl) => ({ ...lvl }))
-              : [],
-          },
-        }
-      : undefined;
+  const handleUpdateGroupField = (groupKey, field, value) => {
+    const currentGrp = groupsMap[groupKey] || {
+      label: groupKey,
+      levelsActive: 2,
+      runsPerDay: 1,
+      levels: buildDefaultLevelsForGroup(groupKey),
+    };
+
+    const updatedGrp = {
+      ...currentGrp,
+      [field]: value,
+    };
+
+    const nextGroups = {
+      ...groupsMap,
+      [groupKey]: updatedGrp,
+    };
+
+    const isPrimary = (checkedGroupKeys[0] || qcConfig?.activeGroup) === groupKey;
 
     onChangeQcConfig({
-      ...patched,
-      ...(nextGroups ? { groups: nextGroups } : {}),
+      ...qcConfig,
+      groups: nextGroups,
+      activeGroups: checkedGroupKeys,
+      activeGroup: isPrimary ? groupKey : qcConfig?.activeGroup || groupKey,
+      ...(isPrimary
+        ? {
+            levelsActive: Number(updatedGrp.levelsActive ?? 2),
+            runsPerDay: Number(updatedGrp.runsPerDay ?? 1),
+            levels: Array.isArray(updatedGrp.levels)
+              ? updatedGrp.levels.map((lvl) => ({ ...lvl }))
+              : [],
+          }
+        : {}),
+    });
+  };
+
+  const handleUpdateGroupLevel = (groupKey, levelIdx, field, value) => {
+    const currentGrp = groupsMap[groupKey] || {
+      label: groupKey,
+      levelsActive: 2,
+      runsPerDay: 1,
+      levels: buildDefaultLevelsForGroup(groupKey),
+    };
+
+    const nextLevels = (currentGrp.levels || []).map((lvl, idx) =>
+      idx === levelIdx ? { ...lvl, [field]: value } : { ...lvl }
+    );
+
+    handleUpdateGroupField(groupKey, "levels", nextLevels);
+  };
+
+  const handleAddCustomQcGroup = (e) => {
+    e.preventDefault();
+    const cleanLabel = newQcTypeName.trim();
+    if (!cleanLabel) return;
+
+    const baseKey = toGroupKey(cleanLabel);
+    let uniqueKey = baseKey;
+    let counter = 2;
+    while (groupsMap[uniqueKey]) {
+      uniqueKey = `${baseKey}_${counter}`;
+      counter += 1;
+    }
+
+    const newGrpObj = {
+      label: cleanLabel,
+      levelsActive: 2,
+      runsPerDay: 1,
+      levels: buildDefaultLevelsForGroup(cleanLabel),
+    };
+
+    const nextGroups = {
+      ...groupsMap,
+      [uniqueKey]: newGrpObj,
+    };
+
+    const nextChecked = [...checkedGroupKeys, uniqueKey];
+
+    onChangeQcConfig({
+      ...qcConfig,
+      groups: nextGroups,
+      activeGroups: nextChecked,
+      activeGroup: uniqueKey,
+      levelsActive: newGrpObj.levelsActive,
+      runsPerDay: newGrpObj.runsPerDay,
+      levels: newGrpObj.levels.map((lvl) => ({ ...lvl })),
+    });
+
+    setNewQcTypeName("");
+  };
+
+  const handleRemoveCustomQcGroup = (groupKey) => {
+    if (groupEntries.length <= 1) return;
+    const nextGroups = { ...groupsMap };
+    delete nextGroups[groupKey];
+    const nextChecked = checkedGroupKeys.filter((k) => k !== groupKey);
+    const remainingKeys = Object.keys(nextGroups);
+    const nextActive = nextChecked[0] || remainingKeys[0] || "standard";
+    const nextGrp = nextGroups[nextActive] || {};
+
+    onChangeQcConfig({
+      ...qcConfig,
+      groups: nextGroups,
+      activeGroups: nextChecked,
+      activeGroup: nextActive,
+      levelsActive: Number(nextGrp.levelsActive ?? 2),
+      runsPerDay: Number(nextGrp.runsPerDay ?? 1),
+      levels: Array.isArray(nextGrp.levels)
+        ? nextGrp.levels.map((lvl) => ({ ...lvl }))
+        : [],
     });
   };
 
@@ -546,64 +665,78 @@ export default function ReagentAndCycleTab({
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-2xl border border-red-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-sm font-bold text-red-950">
-              Pengaturan QC Fleksibel (0–3 Level) &amp; Frekuensi Siklus Harian
-            </h4>
-
-            {availableGroups.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-slate-500">Tipe QC:</span>
-                <select
-                  value={activeGroupKey}
-                  onChange={(e) => handleSelectQcGroup(e.target.value)}
-                  className="rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-xs font-bold text-red-950 focus:border-red-600 focus:outline-none"
-                >
-                  {availableGroups.map((grp) => (
-                    <option key={grp.key} value={grp.key}>
-                      {grp.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+            <div>
+              <h4 className="text-sm font-bold text-red-950">
+                Pengaturan QC (Checkbox Tipe QC) &amp; Frekuensi Siklus Harian
+              </h4>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Centang tipe QC yang dipakai (bisa lebih dari satu, misal Fluorescent &amp; Body Fluid)
+                untuk menampilkan input level, harga, dan volume.
+              </p>
+            </div>
           </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-            <div>
-              <label className="block font-medium text-slate-600">Level QC Aktif</label>
-              <select
-                value={qcConfig.levelsActive}
-                onChange={(e) =>
-                  commitQcMutation((prev) => ({
-                    ...prev,
-                    levelsActive: Number(e.target.value),
-                  }))
-                }
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold"
-              >
-                <option value={0}>0 Level</option>
-                <option value={1}>1 Level</option>
-                <option value={2}>2 Level</option>
-                <option value={3}>3 Level</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-medium text-slate-600">Run QC / Hari</label>
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-red-100 bg-red-50/40 p-2.5">
+            {groupEntries.map(([grpKey, grpVal]) => {
+              const isChecked = checkedGroupKeys.includes(grpKey);
+              return (
+                <div
+                  key={grpKey}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                    isChecked
+                      ? "border-red-700 bg-red-800 font-bold text-white shadow-2xs"
+                      : "border-slate-200 bg-white font-medium text-slate-700 hover:border-red-300"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => handleToggleQcGroupCheckbox(grpKey)}
+                    className="h-3.5 w-3.5 cursor-pointer accent-amber-300"
+                  />
+                  <span
+                    onClick={() => handleToggleQcGroupCheckbox(grpKey)}
+                    className="cursor-pointer select-none"
+                  >
+                    {grpVal?.label || grpKey}
+                  </span>
+                  {groupEntries.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveCustomQcGroup(grpKey)}
+                      title="Hapus tipe QC"
+                      className={`ml-0.5 rounded p-0.5 ${
+                        isChecked
+                          ? "text-red-100 hover:bg-red-900 hover:text-white"
+                          : "text-slate-400 hover:bg-slate-100 hover:text-red-700"
+                      }`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            <form onSubmit={handleAddCustomQcGroup} className="flex items-center gap-1.5">
               <input
-                type="number"
-                min="0"
-                step="1"
-                value={qcConfig.runsPerDay}
-                onChange={(e) =>
-                  commitQcMutation((prev) => ({
-                    ...prev,
-                    runsPerDay: Number(e.target.value),
-                  }))
-                }
-                className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5"
+                type="text"
+                placeholder="Nama QC baru (mis. RET QC)..."
+                value={newQcTypeName}
+                onChange={(e) => setNewQcTypeName(e.target.value)}
+                className="w-40 rounded-lg border border-red-200 bg-white px-2 py-1 text-xs focus:border-red-600 focus:outline-none"
               />
-            </div>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 rounded-lg border border-red-700 bg-white px-2.5 py-1 text-xs font-bold text-red-800 hover:bg-red-50"
+              >
+                <Plus className="h-3 w-3" /> Add QC
+              </button>
+            </form>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
             <div>
               <label className="block font-medium text-slate-600">StartUp / Hari</label>
               <input
@@ -638,75 +771,140 @@ export default function ReagentAndCycleTab({
             </div>
           </div>
 
-          {qcConfig.levelsActive > 0 && (
-            <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
-              {(qcConfig.levels || []).slice(0, qcConfig.levelsActive).map((lvl, idx) => (
-                <div
-                  key={lvl.id || idx}
-                  className="grid grid-cols-1 gap-2 rounded-lg bg-red-50/40 p-2.5 text-xs sm:grid-cols-3"
-                >
-                  <div>
-                    <span className="text-[11px] font-semibold text-red-900">
-                      {lvl.name || `QC Level ${idx + 1}`}
-                    </span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="1000"
-                      placeholder="Harga botol QC (Rp)"
-                      value={lvl.packPrice}
-                      onChange={(e) => {
-                        const nextVal = Number(e.target.value);
-                        commitQcMutation((prev) => ({
-                          ...prev,
-                          levels: (prev.levels || []).map((item, i) =>
-                            i === idx ? { ...item, packPrice: nextVal } : item
-                          ),
-                        }));
-                      }}
-                      className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1"
-                    />
+          {checkedGroupKeys.length > 0 ? (
+            <div className="mt-4 space-y-3 border-t border-slate-100 pt-3">
+              {checkedGroupKeys.map((grpKey) => {
+                const grp = groupsMap[grpKey];
+                if (!grp) return null;
+                const levelsActive = Number(grp.levelsActive ?? 2);
+                const runsPerDay = Number(grp.runsPerDay ?? 1);
+                const levelsList = Array.isArray(grp.levels) ? grp.levels : [];
+
+                return (
+                  <div
+                    key={grpKey}
+                    className="rounded-xl border border-red-200/80 bg-red-50/35 p-3 text-xs"
+                  >
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-red-100 pb-2">
+                      <span className="font-bold text-red-950">
+                        {grp.label || grpKey}
+                      </span>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex items-center gap-1 text-[11px] font-medium text-slate-600">
+                          <span>Level:</span>
+                          <select
+                            value={levelsActive}
+                            onChange={(e) =>
+                              handleUpdateGroupField(grpKey, "levelsActive", Number(e.target.value))
+                            }
+                            className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-semibold"
+                          >
+                            <option value={0}>0 Level</option>
+                            <option value={1}>1 Level</option>
+                            <option value={2}>2 Level</option>
+                            <option value={3}>3 Level</option>
+                          </select>
+                        </label>
+
+                        <label className="flex items-center gap-1 text-[11px] font-medium text-slate-600">
+                          <span>Run / Hari:</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={runsPerDay}
+                            onChange={(e) =>
+                              handleUpdateGroupField(grpKey, "runsPerDay", Number(e.target.value))
+                            }
+                            className="w-16 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {levelsActive > 0 ? (
+                      <div className="space-y-2">
+                        {levelsList.slice(0, levelsActive).map((lvl, idx) => (
+                          <div
+                            key={lvl.id || `${grpKey}_${idx}`}
+                            className="grid grid-cols-1 gap-2 rounded-lg bg-white p-2.5 ring-1 ring-slate-200/80 sm:grid-cols-3"
+                          >
+                            <div>
+                              <span className="text-[11px] font-semibold text-red-900">
+                                {lvl.name || `${grp.label || grpKey} Level ${idx + 1}`}
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1000"
+                                placeholder="Harga botol QC (Rp)"
+                                value={lvl.packPrice}
+                                onChange={(e) =>
+                                  handleUpdateGroupLevel(
+                                    grpKey,
+                                    idx,
+                                    "packPrice",
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1"
+                              />
+                            </div>
+                            <div>
+                              <span className="text-[11px] text-slate-600">Isi Kemasan (mL)</span>
+                              <input
+                                type="number"
+                                min="0.1"
+                                step="any"
+                                value={lvl.packSize}
+                                onChange={(e) =>
+                                  handleUpdateGroupLevel(
+                                    grpKey,
+                                    idx,
+                                    "packSize",
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1"
+                              />
+                            </div>
+                            <div>
+                              <span className="text-[11px] text-slate-600">
+                                Vol Aspirasi / Run (mL)
+                              </span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={lvl.aspirateVol}
+                                onChange={(e) =>
+                                  handleUpdateGroupLevel(
+                                    grpKey,
+                                    idx,
+                                    "aspirateVol",
+                                    Number(e.target.value)
+                                  )
+                                }
+                                className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1"
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500">
+                        Level QC untuk tipe ini diset ke 0 Level.
+                      </p>
+                    )}
                   </div>
-                  <div>
-                    <span className="text-[11px] text-slate-600">Isi Kemasan (mL)</span>
-                    <input
-                      type="number"
-                      min="0.1"
-                      step="any"
-                      value={lvl.packSize}
-                      onChange={(e) => {
-                        const nextVal = Number(e.target.value);
-                        commitQcMutation((prev) => ({
-                          ...prev,
-                          levels: (prev.levels || []).map((item, i) =>
-                            i === idx ? { ...item, packSize: nextVal } : item
-                          ),
-                        }));
-                      }}
-                      className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1"
-                    />
-                  </div>
-                  <div>
-                    <span className="text-[11px] text-slate-600">Vol Aspirasi / Run (mL)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={lvl.aspirateVol}
-                      onChange={(e) => {
-                        const nextVal = Number(e.target.value);
-                        commitQcMutation((prev) => ({
-                          ...prev,
-                          levels: (prev.levels || []).map((item, i) =>
-                            i === idx ? { ...item, aspirateVol: nextVal } : item
-                          ),
-                        }));
-                      }}
-                      className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1"
-                    />
-                  </div>
-                </div>
-              ))}
+                );
+              })}
+            </div>
+          ) : (
+            <div className="mt-4 rounded-xl border border-dashed border-slate-200 p-3 text-center text-xs text-slate-500">
+              Belum ada tipe QC yang dicentang. Centang salah satu tipe QC di atas atau klik{" "}
+              <strong>+ Add QC</strong> untuk memunculkan form input.
             </div>
           )}
         </div>
