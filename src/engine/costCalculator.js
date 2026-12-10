@@ -79,7 +79,6 @@ export function getBmhpItemCosts(
     };
   }
 
-  // Default: mode === "per_sample"
   const unitCost = getEffectiveUnitCost(
     packPrice,
     item?.packSize,
@@ -96,6 +95,22 @@ export function getBmhpItemCosts(
     annualCost,
     perSampleCost,
   };
+}
+
+function calcGroupDailyQcCost(groupObj, fallbackRunsPerDay = 1) {
+  if (!groupObj) return 0;
+  const activeCount = Math.max(Number(groupObj.levelsActive) || 0, 0);
+  const runsPerDay = Math.max(
+    Number(groupObj.runsPerDay ?? fallbackRunsPerDay) || 0,
+    0
+  );
+  const activeLevels = (groupObj.levels || []).slice(0, activeCount);
+
+  return activeLevels.reduce((acc, lvl) => {
+    const costPerMl = getEffectiveUnitCost(lvl.packPrice, lvl.packSize, "mL", 100);
+    const volPerRun = Math.max(Number(lvl.aspirateVol) || 0, 0);
+    return acc + costPerMl * volPerRun * runsPerDay;
+  }, 0);
 }
 
 export function calculateSampleCost({
@@ -157,13 +172,20 @@ export function calculateSampleCost({
 
   const startupShutdownPerSample = dailyStartupShutdownCost / samplesPerDay;
 
-  const activeLevels = (qcConfig.levels || []).slice(0, Number(qcConfig.levelsActive) || 0);
-  const qcRunsPerDay = Math.max(Number(qcConfig.runsPerDay) || 0, 0);
-  const dailyQcCost = activeLevels.reduce((acc, lvl) => {
-    const costPerMl = getEffectiveUnitCost(lvl.packPrice, lvl.packSize, "mL", 100);
-    const volPerRun = Math.max(Number(lvl.aspirateVol) || 0, 0);
-    return acc + costPerMl * volPerRun * qcRunsPerDay;
-  }, 0);
+  let dailyQcCost = 0;
+  const groupsMap = qcConfig?.groups && typeof qcConfig.groups === "object" ? qcConfig.groups : null;
+  const activeGroupsList = Array.isArray(qcConfig?.activeGroups) ? qcConfig.activeGroups : [];
+
+  if (groupsMap && activeGroupsList.length > 0) {
+    dailyQcCost = activeGroupsList.reduce((sum, grpKey) => {
+      const grp = groupsMap[grpKey];
+      if (!grp) return sum;
+      return sum + calcGroupDailyQcCost(grp, qcConfig?.runsPerDay ?? 1);
+    }, 0);
+  } else {
+    dailyQcCost = calcGroupDailyQcCost(qcConfig, qcConfig?.runsPerDay ?? 0);
+  }
+
   const qcPerSample = dailyQcCost / samplesPerDay;
 
   const annualMaintCost = maintCostPerCycle * maintCyclesPerMonth * 12;
